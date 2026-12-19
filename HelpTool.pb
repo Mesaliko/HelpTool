@@ -3562,7 +3562,7 @@ Module HelpTool
   EndProcedure
   
   
-  ;Change manually the language wich is the same as the OS by default
+  ;Change manually the language which is the same as the OS by default
   Procedure StandaloneChangeLang(Lang$)
     Language$ = Lang$
     StandalonePreferences(#True)
@@ -3902,7 +3902,7 @@ Module HelpTool
   EndProcedure
   
   Procedure StandalonePreferences(Save)
-    Protected i, c1, c2, c1$, c2$, tmp$;, Path$
+    Protected i, c1, c2, c1$, c2$, tmp$; Path$
     
 ;      CompilerIf  #PB_Compiler_OS = #PB_OS_MacOS
 ;         Path$ = GetPathPart(RTrim(GetPathPart(ProgramFilename()), #PS$)) + "Resources" + #PS$
@@ -3964,7 +3964,7 @@ Module HelpTool
   Procedure RunStandalone(HelpLanguage$, HelpOS$)
     Protected Event
     Protected Res, i, runtab
-    Protected Name$, tabtext$
+    Protected Name$, tabtext$, SelectedWord$
     Protected *Page.HelpPage
     
     OS$ = HelpOS$
@@ -4038,7 +4038,19 @@ Module HelpTool
     Next i
     
     ;Set the visible content from preferences
-    SetGadgetItemState(GadgetContents, ContentTreeText2Pos(ContentPref$), #PB_Tree_Expanded)
+    SelectedWord$ = GetEnvironmentVariable("PB_TOOL_Word")
+    If SelectedWord$
+      SetGadgetItemState(GadgetContents, ContentTreeText2Pos(SelectedWord$), #PB_Tree_Selected|#PB_Tree_Expanded)
+      If GetGadgetState(GadgetContents) >= 0
+        *Page = GetGadgetItemData(GadgetContents, GetGadgetState(GadgetContents))
+        If *Page
+          DisplayPage(*Page\Name$)
+        EndIf
+      EndIf 
+    Else
+      SetGadgetItemState(GadgetContents, ContentTreeText2Pos(ContentPref$), #PB_Tree_Selected|#PB_Tree_Expanded)
+    EndIf
+    
     
     ;Color contents from preferences
     If FileSize(GetCurrentDirectory() + "HelpTool.ini") <= 0
@@ -4202,7 +4214,7 @@ Module HelpTool
                     ;StandaloneHideTab() is buggy with windows
                     SetWindowTitle(StandaloneWindow, "oldpurebasichelp")
                     RunStandalone(Language$, OS$)
-                    SendMessage_(FindWindow_(0, "oldpurebasichelp"), #WM_CLOSE, 0, 0)
+                     KillApp("oldpurebasichelp")
                   CompilerElse
                     StandaloneHideTab(GadgetPanel, 1, ShowIndex)
                   CompilerEndIf
@@ -5151,9 +5163,10 @@ CompilerEndIf
 
 
 ; IDE Options = PureBasic 6.50 (Windows - x64)
-; CursorPosition = 4066
-; FirstLine = 4243
+; CursorPosition = 4043
+; FirstLine = 4032
 ; Folding = ---------------------------------
 ; EnableXP
 ; DPIAware
+; Executable = HelpTool.exe
 ; CompileSourceDirectory
