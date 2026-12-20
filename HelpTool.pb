@@ -14,6 +14,17 @@
 DeclareModule HelpTool
   #Standalone = #PB_Compiler_IsMainFile
   
+  ; SpiderBasic IDE (compiled with '/CONSTANT SpiderBasic=1', which is visible in the module)
+  CompilerIf Defined(SpiderBasic, #PB_Constant)
+    CompilerIf #SpiderBasic
+      #HelpProduct$ = "SpiderBasic"
+    CompilerElse
+      #HelpProduct$ = "PureBasic"
+    CompilerEndIf
+  CompilerElse
+    #HelpProduct$ = "PureBasic"
+  CompilerEndIf
+  
   ; Callbacks used by the IDE to load/run the examples and edit the help sources
   Prototype ProtoOpenCode(File$, Code$, Run) ; File$ is a real file to load, or Code$ is the code to put in a new tab
   Prototype ProtoEditFile(File$, Line)
@@ -41,44 +52,63 @@ DeclareModule HelpTool
   Declare GadgetEvent(Gadget, Type)
   Declare Timer()
   Declare ShowPage(Name$)
-  Declare SetZoom(Value.f)  ; page zoom: restored from the preferences
+  Declare SetZoom(Value.f)  ; page zoom: restored from the preferences (also used for the fonts of the gadgets)
   Declare.f GetZoom()       ; page zoom: saved in the preferences ([HelpTool] group)
   Declare SetChipsHeight(Value) ; height of the search filters: restored from the preferences
   Declare GetChipsHeight()      ; height of the search filters: saved in the preferences ([HelpTool] group)
+  Declare SetIndexWidth(Value)  ; width of the index (contents and search): restored from the preferences
+  Declare GetIndexWidth()       ; width of the index (contents and search): saved in the preferences ([HelpTool] group)
   Declare SetFavorites(Names$)  ; favorite pages: restored from the preferences
   Declare.s GetFavorites()      ; favorite pages: saved in the preferences ([HelpTool] group)
   Declare ResetZoom()           ; back to 100% if the page has the focus (returns #True), see #MENU_ZoomDefault
+  Declare SetBaseFont(Name$, Size, Style = 0) ; IDE: tools panel font, base of the gadgets zoom (empty name: system font)
 EndDeclareModule
 
 
 Module HelpTool
   EnableExplicit
   
-  #ForceIEMode         = #False ; Windows: #True to test the degraded mode (WebGadget/Internet Explorer) even if WebView2 is available
-  #Languages$          = "English,French,German"
-  #TagSeparators$      = " .,;:()[]{}>@/" + #LF$ + #DQUOTE$ + Chr(160)
-  #IdentifierChars$    = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
-  #IEMessageScheme$    = "helptool:" ; IE mode: jsmessage() calls are sent as a navigation to this url scheme
-  #FirstPageTimeout    = 15000       ; ms
+  #ForceIEMode      = #False ; Windows: #True to test the degraded mode (WebGadget/Internet Explorer) even if WebView2 is available
+  #Languages$       = "English,French,German"
+  #TagSeparators$   = " .,;:()[]{}>@/" + #LF$ + #DQUOTE$ + Chr(160)
+  #IdentifierChars$ = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+  #IEMessageScheme$ = "helptool:" ; IE mode: jsmessage() calls are sent as a navigation to this url scheme
+  #FirstPageTimeout = 15000       ; ms
   #EVENTTYPE_JsMessage = #PB_EventType_FirstCustomValue + 500
-  #MinZoom             = 0.5  ; page zoom limits (Ctrl+wheel, Ctrl +/-, Ctrl+0: back to 100%)
-  #MaxZoom             = 3.0
+  #MinZoom          = 0.5  ; page zoom limits (Ctrl+wheel, Ctrl +/-, Ctrl+0: back to 100%)
+  #MaxZoom          = 3.0
   #FavoritesSeparator$ = "|" ; in the preferences
-  #ChipsHeight         = 150 ; default height of the filters area (it scrolls only if the chips do not fit)
-  #ChipsListMinimum    = 50  ; minimum height of the results list above the filters
-  #GroupReference$     = "Reference" ; group of the pages outside a library
+  #ChipsHeight      = 150    ; default height of the filters area (it scrolls only if the chips do not fit)
+  #ChipsListMinimum = 50     ; minimum height of the results list above the filters
+  #GroupReference$  = "Reference" ; group of the pages outside a library
+  
+  #MinFontSize      = 6    ; smallest zoomed font size (gadgets and filters)
   
   CompilerSelect #PB_Compiler_OS
     CompilerCase #PB_OS_Windows
+      #DefaultFontName$ = "Segoe UI"   ; gadgets font at 100%: system font (standalone, or no tools panel font in the IDE)
+      #DefaultFontSize  = 9
       #ChipFontName$ = "Segoe UI"      ; IDE default font, size 10 -> chips 8 (or a little smaller: 7)
       #ChipFontSize  = 8
     CompilerCase #PB_OS_MacOS
+      #DefaultFontName$ = "Lucida Grande"
+      #DefaultFontSize  = 13
       #ChipFontName$ = "Lucida Grande" ; IDE default font, size 13 -> chips 10 (or 9)
       #ChipFontSize  = 10
     CompilerDefault
+      #DefaultFontName$ = "DejaVu Sans"
+      #DefaultFontSize  = 10
       #ChipFontName$ = "DejaVu Sans"   ; IDE default font, size 10 -> chips 8 (or 7)
       #ChipFontSize  = 8
   CompilerEndSelect
+  
+  CompilerIf #PB_Compiler_OS = #PB_OS_Windows ; standalone: Open and Run buttons of the examples
+    #IdeExecutable$      = "PureBasic.exe"
+    #CompilerExecutable$ = "Compilers\pbcompiler.exe"
+  CompilerElse ; lowercase: the Linux install
+    #IdeExecutable$      = "compilers/purebasic"
+    #CompilerExecutable$ = "compilers/pbcompiler"
+  CompilerEndIf
   
   Structure HelpPage
     Title$
@@ -140,23 +170,25 @@ Module HelpTool
   Global *CurrentPage.HelpPage, CurrentPageName$
   Global LastReloadDate.q
   Global IEMode                          ; Windows: WebView2 not available, degraded display in a WebGadget (Internet Explorer)
-  Global Zoom.f = 1.0                    ; page zoom, kept from page to page (see SetPageHtml())
+  Global Zoom.f = 1.0                    ; page zoom, kept from page to page (see SetPageHtml()) and used for the gadgets fonts
+  Global ZoomFont, ZoomFontSize          ; zoomed font of the contents, search and favorites gadgets
+  Global BaseFontName$ = #DefaultFontName$, BaseFontSize = #DefaultFontSize, BaseFontStyle ; gadgets font at 100% (see SetBaseFont())
   Global WaitingFirstPage, WaitingFirstPageTime.q
   
   ; Page rendering state (see PageToHtml())
   Global RenderHtml$, RenderErrors$, RenderLineBreaks, RenderPreformatted
   
-  ;- User interface
+  ; User interface
   Global HostWindow, Dialog, DialogXML   ; HostWindow: window which contains the help (for the deferred events)
   Global GadgetPanel, GadgetContents, GadgetSearch, GadgetSearchList, GadgetWeb, GadgetHome, GadgetBack, GadgetForward
   Global GadgetLanguage, GadgetOS, GadgetEdit, GadgetSplitter, GadgetRoot, GadgetShowContents = -1
-  Global GadgetFavorite                                                                       = -1, GadgetFavoritesList = -1
-  Global GadgetChips                                                                          = -1, GadgetChipsSplitter = -1, ChipFont, ChipHeight ; search filters: scroll area of the dialog, its splitter, font and height of the chips
-  Global ChipsAreaHeight                                                                      = #ChipsHeight, ChipsHeightPending, ChipsScrollbarWidth ; height of the scroll area (user defined), not applied yet to the splitter, width of a vertical scrollbar
+  Global GadgetFavorite = -1, GadgetFavoritesList = -1
+  Global GadgetChips = -1, GadgetChipsSplitter = -1, ChipFont, ChipFontSize, ChipHeight ; search filters: scroll area of the dialog, its splitter, font and height of the chips
+  Global ChipsAreaHeight = #ChipsHeight, ChipsHeightPending, ChipsScrollbarWidth        ; height of the scroll area (user defined), not applied yet to the splitter, width of a vertical scrollbar
   Global NewList Chips.ChipInfo()
   Global ImageBack, ImageForward, ImageHome, ImageFavorite, ImageEdit, ImageContents, ImageBranch, ImageLeaf
-  Global LoadCodeIcon$                                       = "&#128194;", RunCodeIcon$ = "&#9654;", CopyCodeIcon$ = "&#128203;" ; example buttons (replaced by the IDE icons)
-  Global ContentsVisible, SplitterPosition, SplitterBarWidth = -1                                                                 ; IDE: contents tree displayed, splitter position, width of its bar (-1: not measured yet)
+  Global LoadCodeIcon$ = "&#128194;", RunCodeIcon$ = "&#9654;", CopyCodeIcon$ = "&#128203;" ; example buttons (replaced by the IDE icons)
+  Global ContentsVisible, SplitterPosition, SplitterBarWidth = -1                           ; contents tree displayed (IDE), splitter position (index width), width of its bar (IDE, -1: not measured yet)
   Global StandaloneWindow, StandaloneX, StandaloneY, StandaloneWidth, StandaloneHeight
   
   ; Translations (see InitLanguage())
@@ -168,7 +200,7 @@ Module HelpTool
   
   ; Page colors (CSS variables), replaced by the IDE theme ones (SetColors())
   Global UserLibColor = $008800 ; user libraries in the contents tree
-  Global PageColors$  = ":root {color-scheme: light; --bg:#fed; --text:#000; --titlebg:#ff8; --codebg:#edc; --tablebg:#fff; --optbg:#eee; --border:#0002;" +
+  Global PageColors$ = ":root {color-scheme: light; --bg:#fed; --text:#000; --titlebg:#ff8; --codebg:#edc; --tablebg:#fff; --optbg:#eee; --border:#0002;" +
                        " --notebg:#f80; --link:#00f; --constant:#a00; --function:#088; --keyword:#088; --userlib:#080;}"
   Global ThemeColors$ = PageColors$ ; light colors: the default ones, then the IDE theme ones (SetColors())
   Global DarkMode                   ; #True: the dark colors are used for the pages (EnableDarkMode())
@@ -236,9 +268,9 @@ Module HelpTool
     Text_DeprecatedInfo$ = Translate("This function is deprecated and may be removed in a future version. It should not be used in newly written code.",
                                      "Cette fonction est dépréciée et sera peut-être supprimée dans une future version. Elle ne doit pas être utilisée dans du nouveau code.",
                                      "Diese Funktion ist veraltet und könnte in späteren Versionen entfernt werden. Sie sollte in neuem Code nicht mehr verwendet werden.")
-    Text_CommandIndex$ = Translate("Commands Index", "Index des commandes", "Befehlsindex")
-    Text_Constants$    = Translate("PureBasic Constants", "Constantes PureBasic", "PureBasic-Konstanten")
-    Text_OSFunctions$  = Translate("Platform-dependant Functions", "Fonctions dépendantes de la plateforme", "Plattformabhängige Funktionen")
+    Text_CommandIndex$   = Translate("Commands Index", "Index des commandes", "Befehlsindex")
+    Text_Constants$      = Translate(#HelpProduct$ + " Constants", "Constantes " + #HelpProduct$, #HelpProduct$ + "-Konstanten")
+    Text_OSFunctions$    = Translate("Platform-dependant Functions", "Fonctions dépendantes de la plateforme", "Plattformabhängige Funktionen")
     
     ; User interface
     Text_Help$           = Translate("Help", "Aide", "Hilfe")
@@ -461,7 +493,7 @@ Module HelpTool
     *Buffer = AllocateMemory(PackFiles() + 2) ; +2: string end for PeekS()
     If *Buffer
       UncompressPackMemory(Pack, *Buffer, PackFiles(), Name$)
-      Text$ = PeekS(*Buffer, - 1, #PB_UTF8)
+      Text$ = PeekS(*Buffer, -1, #PB_UTF8)
       If Left(Text$, 1) = Chr($FEFF) ; skip the BOM, like ReadStringFormat() does for the files
         Text$ = Mid(Text$, 2)
       EndIf
@@ -478,7 +510,7 @@ Module HelpTool
     
     If IsArchive
       If FindMapElement(PackFiles(), Name$)
-        Length  = PackFiles()
+        Length = PackFiles()
         *Buffer = AllocateMemory(Length)
         If *Buffer
           UncompressPackMemory(Pack, *Buffer, Length, Name$)
@@ -488,7 +520,7 @@ Module HelpTool
     Else
       File = ReadFile(#PB_Any, HelpPath$ + Name$)
       If File
-        Length  = Lof(File)
+        Length = Lof(File)
         *Buffer = AllocateMemory(Length)
         If *Buffer
           ReadData(File, *Buffer, Length)
@@ -511,7 +543,7 @@ Module HelpTool
     
     ClearList(Files$())
     Extensions$ = "," + LCase(Extensions$) + ","
-    Length      = Len(Directory$)
+    Length = Len(Directory$)
     ForEach PackFiles()
       Name$ = MapKey(PackFiles())
       If Left(Name$, Length) = Directory$ And MatchExtension(Name$, Extensions$)
@@ -550,58 +582,58 @@ Module HelpTool
     
     ClearMap(Tags())
     
-    AddTag("linebreak", 0, 0, "<br>")
-    AddTag("red", 0, 0, "<font color=Red>$p1</font>")
-    AddTag("green", 0, 0, "<font color=Green>$p1</font>")
-    AddTag("blue", 0, 0, "<font color=Blue>$p1</font>")
-    AddTag("orange", 0, 0, "<font color=Orange>$p1</font>")
-    AddTag("bold", 0, 0, "<b>$p1</b>")
-    AddTag("underline", 0, 0, "<u>$p1</u>")
+    AddTag("linebreak",     0, 0, "<br>")
+    AddTag("red",           0, 0, "<font color=Red>$p1</font>")
+    AddTag("green",         0, 0, "<font color=Green>$p1</font>")
+    AddTag("blue",          0, 0, "<font color=Blue>$p1</font>")
+    AddTag("orange",        0, 0, "<font color=Orange>$p1</font>")
+    AddTag("bold",          0, 0, "<b>$p1</b>")
+    AddTag("underline",     0, 0, "<u>$p1</u>")
     AddTag("constantcolor", 0, 0, "<font class='cst'>$p1</font>")
     AddTag("functioncolor", 0, 0, "<font class='fct'>$p1</font>")
-    AddTag("formatif", 0, 0, "$lg")
-    AddTag("formatelse", 0, 0, "")
-    AddTag("formatendif", 0, 0, "")
-    AddTag("html", 0, 0, "")
-    AddTag("endhtml", 0, 0, "")
+    AddTag("formatif",      0, 0, "$lg")
+    AddTag("formatelse",    0, 0, "")
+    AddTag("formatendif",   0, 0, "")
+    AddTag("html",          0, 0, "")
+    AddTag("endhtml",       0, 0, "")
     LoadButton$ = "<button title='" + Text_Load$ + "' onclick='" + JsCall("co:$ex") + "'>" + LoadCodeIcon$ + "</button>"
-    RunButton$  = "<button title='" + Text_Run$ + "' onclick='" + JsCall("cr:$ex") + "'>" + RunCodeIcon$ + "</button>"
+    RunButton$  = "<button title='" + Text_Run$  + "' onclick='" + JsCall("cr:$ex") + "'>" + RunCodeIcon$  + "</button>"
     CopyButton$ = "<button title='" + Text_Copy$ + "' onclick='" + JsCall("cc:$ex") + "'>" + CopyCodeIcon$ + "</button>"
-    AddTag("code", 0, 0, "<div class='cb'><div class='butcode'>" + LoadButton$ + CopyButton$ + RunButton$ + "</div><pre class='ex'>")
-    AddTag("endcode", 0, 0, "</pre></div>")
-    AddTag("os", 0, 0, "")
-    AddTag("endos", 0, 0, "")
-    AddTag("fixedfont", 0, 0, "<pre>")
-    AddTag("endfixedfont", 0, 0, "</pre>")
-    AddTag("indent", 0, 1, "<blockquote>")
-    AddTag("endindent", 0, 1, "</blockquote>")
-    AddTag("keyword", 0, 0, "<font class='kw'>$p1</font>")
-    AddTag("image", 0, 0, "$im<br>")
-    AddTag("examplefile", 3, 0, "$ose<a href='#' onclick='" + JsCall("ef:$lt") + "'>$lt</a>") ; the example is shown as a page of the help (with the Open, Copy, Run buttons)
+    AddTag("code",          0, 0, "<div class='cb'><div class='butcode'>" + LoadButton$ + CopyButton$ + RunButton$ + "</div><pre class='ex'>")
+    AddTag("endcode",       0, 0, "</pre></div>")
+    AddTag("os",            0, 0, "")
+    AddTag("endos",         0, 0, "")
+    AddTag("fixedfont",     0, 0, "<pre>")
+    AddTag("endfixedfont",  0, 0, "</pre>")
+    AddTag("indent",        0, 1, "<blockquote>")
+    AddTag("endindent",     0, 1, "</blockquote>")
+    AddTag("keyword",       0, 0, "<font class='kw'>$p1</font>")
+    AddTag("image",         0, 0, "$im<br>")
+    AddTag("examplefile",   3, 0, "$ose<a href='#' onclick='" + JsCall("ef:$lt") + "'>$lt</a>") ; the example is shown as a page of the help (with the Open, Copy, Run buttons)
     
-    AddTag("library", 0, 1, "")
-    AddTag("section", 0, 1, "<h3>$lg</h3>")
-    AddTag("overview", 0, 1, "<h3>" + Text_Overview$ + "</h3>")
-    AddTag("commandlist", 0, 1, "<h3>" + Text_CommandList$ + "</h3>")
-    AddTag("returnvalue", 3, 1, "<h3>" + Text_ReturnValue$ + "</h3>")
-    AddTag("noreturnvalue", 3, 1, "<h3>" + Text_ReturnValue$ + "</h3>" + Text_None$ + ".")
-    AddTag("remarks", 3, 1, "<h3>" + Text_Remarks$ + "</h3>")
-    AddTag("example", 3, 1, "<h3>" + Text_Example$ + "</h3>")
-    AddTag("seealso", 3, 1, "<h3>" + Text_SeeAlso$ + "</h3>")
-    AddTag("supportedos", 3, 1, "")
-    AddTag("function", 0, 1, "<h3>" + Text_Syntax$ + "</h3><pre>$p1")
-    AddTag("syntax", 0, 1, "<h3>" + Text_Syntax$ + "</h3><pre>")
-    AddTag("description", 0, 1, "</pre><h3>" + Text_Description$ + "</h3>")
-    AddTag("deprecated", 0, 0, "<div class='deprecated'><b>" + Text_Deprecated$ + "</b><br>" + Text_DeprecatedInfo$ + "</div>")
-    AddTag("parameter", 1, 1, "")
+    AddTag("library",           0, 1, "")
+    AddTag("section",           0, 1, "<h3>$lg</h3>")
+    AddTag("overview",          0, 1, "<h3>" + Text_Overview$ + "</h3>")
+    AddTag("commandlist",       0, 1, "<h3>" + Text_CommandList$ + "</h3>")
+    AddTag("returnvalue",       3, 1, "<h3>" + Text_ReturnValue$ + "</h3>")
+    AddTag("noreturnvalue",     3, 1, "<h3>" + Text_ReturnValue$ + "</h3>" + Text_None$ + ".")
+    AddTag("remarks",           3, 1, "<h3>" + Text_Remarks$ + "</h3>")
+    AddTag("example",           3, 1, "<h3>" + Text_Example$ + "</h3>")
+    AddTag("seealso",           3, 1, "<h3>" + Text_SeeAlso$ + "</h3>")
+    AddTag("supportedos",       3, 1, "")
+    AddTag("function",          0, 1, "<h3>" + Text_Syntax$ + "</h3><pre>$p1")
+    AddTag("syntax",            0, 1, "<h3>" + Text_Syntax$ + "</h3><pre>")
+    AddTag("description",       0, 1, "</pre><h3>" + Text_Description$ + "</h3>")
+    AddTag("deprecated",        0, 0, "<div class='deprecated'><b>" + Text_Deprecated$ + "</b><br>" + Text_DeprecatedInfo$ + "</div>")
+    AddTag("parameter",         1, 1, "")
     AddTag("optionalparameter", 2, 1, "")
-    AddTag("noparameters", 3, 1, "")
+    AddTag("noparameters",      3, 1, "")
     
-    AddTag("internetlink", 0, 0, "<a href='$p1'>$p2</a>")
+    AddTag("internetlink",  0, 0, "<a href='$p1'>$p2</a>")
     ; $lk: page of the link, from the first parameter (see LinkPageName())
-    AddTag("link", 0, 0, "<a href='#' onclick='" + JsCall("lk:$lk") + "'>$p2</a>")
-    AddTag("librarylink", 0, 0, "<a href='#' onclick='" + JsCall("lk:$lk") + "'>$p2 </a>")
-    AddTag("fastlink", 0, 0, "<a href='#' onclick='" + JsCall("lk:$lk") + "'>$p1 </a>")
+    AddTag("link",          0, 0, "<a href='#' onclick='" + JsCall("lk:$lk") + "'>$p2</a>")
+    AddTag("librarylink",   0, 0, "<a href='#' onclick='" + JsCall("lk:$lk") + "'>$p2 </a>")
+    AddTag("fastlink",      0, 0, "<a href='#' onclick='" + JsCall("lk:$lk") + "'>$p1 </a>")
     AddTag("referencelink", 0, 0, "<a href='#' onclick='" + JsCall("lk:$lk") + "'>$p2 </a>")
     AddTag("mainguidelink", 0, 0, "<a href='#' onclick='" + JsCall("lk:$lk") + "'>$p2 </a>")
   EndProcedure
@@ -699,23 +731,23 @@ Module HelpTool
     
     Start = FindString(Text$, "@Title ")
     If Start = 0
-      Start   = FindString(Text$, "@Library ")
+      Start = FindString(Text$, "@Library ")
       Prefix$ = "lib_"
     EndIf
     If Start = 0 ; not a help file (ie: a readme in the user libraries folder)
       ProcedureReturn
     EndIf
     
-    Start   = FindString(Text$, " ", Start) + 1
-    Stop    = FindString(Text$, #LF$, Start)
-    Title$  = Trim(PeekMid(@Text$, Start, Stop - Start))
+    Start = FindString(Text$, " ", Start) + 1
+    Stop  = FindString(Text$, #LF$, Start)
+    Title$ = Trim(PeekMid(@Text$, Start, Stop - Start))
     PageEnd = Stop + 1
     
     Repeat
       PageStart = PageEnd
-      PageEnd   = FindString(Text$, #LF$ + "@Function ", PageStart) ; at a line start: not in a comment (ie: '; @Function' of a function not supported yet)
+      PageEnd = FindString(Text$, #LF$ + "@Function ", PageStart) ; at a line start: not in a comment (ie: '; @Function' of a function not supported yet)
       If PageEnd = 0
-        PageEnd    = Len(Text$) + 1
+        PageEnd = Len(Text$) + 1
         IsLastPage = #True
       Else
         PageEnd + 1
@@ -724,15 +756,15 @@ Module HelpTool
       
       AddElement(Pages())
       If PageCount = 0 ; file header (or the whole file)
-        Name$        = Prefix$ + LCase(BaseName$)
+        Name$ = Prefix$ + LCase(BaseName$)
         *LibraryPage = @Pages()
         
       Else ; function: '@Function Result = Name(Parameters)'
-        Line$     = Left(Page$, FindString(Page$, #LF$))
-        Line$     = ReplaceString(Line$, "(d)", "")
-        Line$     = ReplaceString(Line$, "(.d)", "") ; Math library
-        Stop      = FindString(Line$, "(")
-        Start     = FindStringReverse(Line$, " ", Stop)
+        Line$ = Left(Page$, FindString(Page$, #LF$))
+        Line$ = ReplaceString(Line$, "(d)", "")
+        Line$ = ReplaceString(Line$, "(.d)", "") ; Math library
+        Stop  = FindString(Line$, "(")
+        Start = FindStringReverse(Line$, " ", Stop)
         Function$ = Mid(Line$, Start + 1, Stop - Start - 1)
         If FindString(Function$, ".")
           Debug "HelpTool: invalid function name: " + Function$
@@ -742,8 +774,8 @@ Module HelpTool
         
         Position = FindString(Page$, "@LibraryDestination")
         If Position
-          Destination$               = ExtractBetween(Page$, "tion", #LF$, Position)
-          Page$                      = ReplaceString(Page$, "@LibraryDestination" + Destination$ + #LF$, "")
+          Destination$ = ExtractBetween(Page$, "tion", #LF$, Position)
+          Page$ = ReplaceString(Page$, "@LibraryDestination" + Destination$ + #LF$, "")
           UserLibDestination$(Name$) = LCase(Trim(Destination$))
         Else
           Destination$ = ""
@@ -753,11 +785,11 @@ Module HelpTool
         Functions$() = Name$
       EndIf
       
-      Pages()\Title$   = Title$
-      Pages()\File$    = File$
-      Pages()\Position = PageStart
-      Pages()\Source$  = Page$
-      Pages()\Name$    = Name$
+      Pages()\Title$    = Title$
+      Pages()\File$     = File$
+      Pages()\Position  = PageStart
+      Pages()\Source$   = Page$
+      Pages()\Name$     = Name$
       If IsUserLib
         Pages()\UserLib$        = BaseName$
         Pages()\LibDestination$ = Destination$
@@ -824,6 +856,68 @@ Module HelpTool
   EndProcedure
   
   
+  Declare ChipsZoomChanged()
+  
+  ; font size for the current zoom (rounded to the nearest size: #PB_Round_Down could give 10 for 10 * 1.1, float)
+  Procedure ZoomedSize(Size)
+    Size = Round(Size * Zoom, #PB_Round_Nearest)
+    If Size < #MinFontSize
+      Size = #MinFontSize
+    EndIf
+    ProcedureReturn Size
+  EndProcedure
+  
+  
+  ; The dialog doesn't update the height of the search field when its font changes: sets the required height and moves the splitter below.
+  ; A new layout of the dialog gives back the previous height, so it's also called by ChipsPlace() on every resize.
+  Procedure SearchFit()
+    Protected Required, Delta
+    
+    If IsGadget(GadgetSearch) = 0 Or IsGadget(GadgetChipsSplitter) = 0
+      ProcedureReturn
+    EndIf
+    Required = GadgetHeight(GadgetSearch, #PB_Gadget_RequiredSize)
+    Delta = Required - GadgetHeight(GadgetSearch)
+    If Delta <> 0 And GadgetHeight(GadgetChipsSplitter) > Delta ; < 0: zoom out
+      ResizeGadget(GadgetSearch, #PB_Ignore, #PB_Ignore, #PB_Ignore, Required)
+      ResizeGadget(GadgetChipsSplitter, #PB_Ignore, GadgetY(GadgetChipsSplitter) + Delta, #PB_Ignore, GadgetHeight(GadgetChipsSplitter) - Delta)
+    EndIf
+  EndProcedure
+  
+  
+  ; Zoom of the contents, search, favorites gadgets and panel tabs (the page zoom is done by the page): new font, then the previous one is freed
+  Procedure ApplyZoomFont()
+    Protected Size, NewFont
+    
+    If IsDialog(Dialog) = 0 Or IsGadget(GadgetContents) = 0
+      ProcedureReturn
+    EndIf
+    
+    Size = ZoomedSize(BaseFontSize)
+    
+    ; 100% and never zoomed: the gadgets keep their font (the IDE one, see ApplyColorsCallback)
+    If Size <> ZoomFontSize And (ZoomFont <> 0 Or Abs(Zoom - 1.0) > 0.001)
+      NewFont = LoadFont(#PB_Any, BaseFontName$, Size, BaseFontStyle)
+      If NewFont
+        SetGadgetFont(GadgetContents, FontID(NewFont))
+        SetGadgetFont(GadgetSearch, FontID(NewFont))
+        SetGadgetFont(GadgetSearchList, FontID(NewFont))
+        SetGadgetFont(GadgetFavoritesList, FontID(NewFont))
+        SetGadgetFont(GadgetPanel, FontID(NewFont))
+        If IsFont(ZoomFont)
+          FreeFont(ZoomFont)
+        EndIf
+        ZoomFont = NewFont
+        ZoomFontSize = Size
+        RefreshDialog(Dialog)
+        SearchFit()
+      EndIf
+    EndIf
+    
+    ChipsZoomChanged() ; filters: own font
+  EndProcedure
+  
+  
   Procedure SetZoom(Value.f) ; the zoom is kept between #MinZoom and #MaxZoom
     If Value < #MinZoom
       Value = #MinZoom
@@ -831,6 +925,20 @@ Module HelpTool
       Value = #MaxZoom
     EndIf
     Zoom = Value
+    ;     ApplyZoomFont() ; nothing until the dialog is created (preferences are loaded first)
+  EndProcedure
+  
+  
+  ; IDE: same font as the other tools (ToolsPanelFont*), called before Create()
+  Procedure SetBaseFont(Name$, Size, Style = 0)
+    If Name$ = "" Or Size <= 0 ; no tools panel font: system font
+      Name$ = #DefaultFontName$
+      Size  = #DefaultFontSize
+      Style = 0
+    EndIf
+    BaseFontName$ = Name$
+    BaseFontSize  = Size
+    BaseFontStyle = Style
   EndProcedure
   
   
@@ -947,7 +1055,7 @@ Module HelpTool
     Text$ = RemoveString(ReadHelpFile("OSSpecificFunctions.txt"), #CR$) + #LF$
     Repeat
       LineStart = Position
-      Position  = FindString(Text$, #LF$, Position + 1)
+      Position = FindString(Text$, #LF$, Position + 1)
       If Position = 0
         Break
       EndIf
@@ -955,8 +1063,8 @@ Module HelpTool
       Line$ = Trim(Trim(PeekMid(@Text$, LineStart + 1, Position - LineStart - 1)), #TAB$)
       If Len(Line$) > 0 And Left(Line$, 1) <> ";"
         Separator = FindString(Line$ + ":", ":")
-        Key$      = Trim(Left(Line$, Separator - 1))
-        Value$    = Trim(Mid(Line$, Separator + 1))
+        Key$   = Trim(Left(Line$, Separator - 1))
+        Value$ = Trim(Mid(Line$, Separator + 1))
         Select LCase(Key$)
           Case "#library", "#endgroup"
           Case "#startgroup"
@@ -966,7 +1074,7 @@ Module HelpTool
               Info$ = Value$
             EndIf
             AddElement(OSSpecificList$())
-            OSSpecificList$()        = Key$ + #TAB$ + ReplaceString(Info$, "-", #TAB$)
+            OSSpecificList$() = Key$ + #TAB$ + ReplaceString(Info$, "-", #TAB$)
             OSSpecific$(LCase(Key$)) = Info$
         EndSelect
       EndIf
@@ -1005,7 +1113,7 @@ Module HelpTool
       
       ; '@#PB_xxx' constants
       Position = 0
-      Source$  = Pages()\Source$
+      Source$ = Pages()\Source$
       Repeat
         Position = FindString(Source$, "@#PB_", Position + 1)
         If Position = 0
@@ -1034,7 +1142,7 @@ Module HelpTool
     AddGeneratedPage("osspecific", Text_OSFunctions$, Text$)
     
     SortList(Entries$(), #PB_Sort_Ascending | #PB_Sort_NoCase)
-    Text$   = ""
+    Text$ = ""
     Letter$ = ""
     ForEach Entries$()
       If UCase(Left(Entries$(), 1)) <> Letter$
@@ -1051,7 +1159,7 @@ Module HelpTool
       Entries$() = MapKey(ConstantPages$())
     Next
     SortList(Entries$(), #PB_Sort_Ascending | #PB_Sort_NoCase)
-    Text$   = ""
+    Text$ = ""
     Letter$ = ""
     ForEach Entries$()
       If UCase(Mid(Entries$(), 5, 1)) <> Letter$ ; '#PB_x'
@@ -1070,7 +1178,7 @@ Module HelpTool
     Protected Item, IsUserLib, IsBranch, Icon
     
     IsUserLib = Bool(*Parent And *Page\UserLib$ <> "")
-    IsBranch  = Bool(Level = 0 Or (*Page And ListSize(*Page\SubPages()) > 0))
+    IsBranch = Bool(Level = 0 Or (*Page And ListSize(*Page\SubPages()) > 0))
     If IsBranch ; no image in the standalone tool (SetImages() is called by the IDE): no icon
       If IsImage(ImageBranch)
         Icon = ImageID(ImageBranch)
@@ -1090,7 +1198,7 @@ Module HelpTool
     EndIf
     
     Item = CountGadgetItems(GadgetContents)
-    AddGadgetItem(GadgetContents, - 1, Text$, Icon, Level)
+    AddGadgetItem(GadgetContents, -1, Text$, Icon, Level)
     SetGadgetItemData(GadgetContents, Item, *Page)
     If IsUserLib ; else the gadget color (IDE theme)
       SetGadgetItemColor(GadgetContents, Item, #PB_Gadget_FrontColor, UserLibColor)
@@ -1113,7 +1221,7 @@ Module HelpTool
     ClearList(Pages())
     ClearList(ExamplePages())
     CurrentPageName$ = ""
-    LanguagePath$    = Language$ + "/"
+    LanguagePath$ = Language$ + "/"
     
     InitTags()
     
@@ -1178,7 +1286,7 @@ Module HelpTool
       ForEach Contents$()
         Title$ = StringField(Contents$(), 1, #TAB$)
         Link$  = StringField(Contents$(), 2, #TAB$)
-        *Page  = 0
+        *Page = 0
         If Link$ = "" ; section
           Level = 0
         Else
@@ -1216,7 +1324,7 @@ Module HelpTool
     Protected Result$, LowerHtml$, LowerSearch$, *Start, *Cursor.Character, Position, Copied, Length, InTag
     
     Search$ = EscapeHtml(Search$)
-    Length  = Len(Search$)
+    Length = Len(Search$)
     If Length = 0
       ProcedureReturn Html$
     EndIf
@@ -1228,9 +1336,9 @@ Module HelpTool
     
     LowerHtml$   = LCase(Html$) ; case insensitive search, but the original text is kept
     LowerSearch$ = LCase(Search$)
-    *Start       = @LowerHtml$
-    *Cursor      = *Start + (Position - 1) * SizeOf(Character)
-    Copied       = 1 ; start of the part not yet copied
+    *Start = @LowerHtml$
+    *Cursor = *Start + (Position - 1) * SizeOf(Character)
+    Copied = 1 ; start of the part not yet copied
     While *Cursor\c
       If *Cursor\c = '<'
         InTag = #True
@@ -1255,7 +1363,7 @@ Module HelpTool
   ;- ----- Page rendering (DocMaker format -> html)
   
   Procedure AddError(Message$)
-    RenderHtml$ + "<font class='note'>" + Message$ + "</font>"
+    RenderHtml$   + "<font class='note'>" + Message$ + "</font>"
     RenderErrors$ + Message$ + #LF$
   EndProcedure
   
@@ -1323,7 +1431,7 @@ Module HelpTool
     Wend
     
     If PeekMid(*Text, Position, 1) = #DQUOTE$
-      IsQuoted    = #True
+      IsQuoted = #True
       Separators$ = #DQUOTE$
     EndIf
     
@@ -1360,9 +1468,9 @@ Module HelpTool
       Text$ + #LF$
     EndIf
     
-    RenderHtml$        = ""
-    RenderErrors$      = ""
-    RenderLineBreaks   = #False
+    RenderHtml$ = ""
+    RenderErrors$ = ""
+    RenderLineBreaks = #False
     RenderPreformatted = 0
     
     ; Remove the comments (not in an example page: it's the code of a file, its comments are kept)
@@ -1379,7 +1487,7 @@ Module HelpTool
     Position = 1
     Repeat
       TextStart = Position
-      TagStart  = FindString(Text$, "@", Position)
+      TagStart = FindString(Text$, "@", Position)
       If TagStart = 0
         AppendText(Mid(Text$, Position))
         Break
@@ -1387,8 +1495,8 @@ Module HelpTool
       
       ; Tag name: up to the next separator ('@</td>' is a closing html tag)
       Position = TagStart + 1
-      Tag$     = ""
-      Char$    = PeekMid(@Text$, Position, 1)
+      Tag$ = ""
+      Char$ = PeekMid(@Text$, Position, 1)
       Repeat
         Position + 1
         Tag$ + Char$
@@ -1429,7 +1537,7 @@ Module HelpTool
           
         Case "@" ; link to a function
           LinkName$ = LCase(Mid(Tag$, 2))
-          *Page     = FindPage(LinkName$)
+          *Page = FindPage(LinkName$)
           If *Page
             Link$ = *Page\Title$
             If *Page\UserLib$
@@ -1442,8 +1550,8 @@ Module HelpTool
           
         Case "<" ; html tag
           RenderLineBreaks = #False
-          ParameterStart   = Position
-          Position         = FindString(Text$, ">", Position)
+          ParameterStart = Position
+          Position = FindString(Text$, ">", Position)
           AppendHtml("<" + Mid(Tag$, 2) + " " + Mid(Text$, ParameterStart, Position - ParameterStart) + ">")
           Position + 1
           
@@ -1482,7 +1590,7 @@ Module HelpTool
             
             If Tag$ = "ExampleFile" And ExampleTitleDone = #False
               ExampleTitleDone = #True
-              TagHtml$         = "<h3>" + Text_Example$ + "</h3>"
+              TagHtml$ = "<h3>" + Text_Example$ + "</h3>"
             EndIf
             
             TagHtml$ + Tags()\Html$
@@ -1492,9 +1600,9 @@ Module HelpTool
             If LCase(Tag$) = "function" And ColorCodeCallback
               BlockEnd = FindString(Text$, #LF$ + "@Description", Position, #PB_String_NoCase)
               If BlockEnd
-                TagHtml$    = RemoveString(TagHtml$, "$p1")
+                TagHtml$ = RemoveString(TagHtml$, "$p1")
                 SyntaxHtml$ = ColorCodeCallback(Trim(Trim(Trim(RemoveString(PeekMid(@Text$, Position, BlockEnd - Position), #CR$)), #LF$)))
-                Position    = BlockEnd
+                Position = BlockEnd
               EndIf
             EndIf
             
@@ -1510,7 +1618,7 @@ Module HelpTool
               EndIf
               If FindString(TagHtml$, "$lk") ; link to a page
                 Parameter$ = ReadTagParameter(@Text$, @Position)
-                LinkName$  = LinkPageName(Tag$, Parameter$)
+                LinkName$ = LinkPageName(Tag$, Parameter$)
                 If FindPage(LinkName$) = 0
                   AddError("link not found: " + Parameter$)
                 EndIf
@@ -1525,7 +1633,7 @@ Module HelpTool
               EndIf
               If FindString(TagHtml$, "$im")
                 Parameter$ = ReadTagParameter(@Text$, @Position, " " + #LF$)
-                Image$     = ImageToHtml(Parameter$)
+                Image$ = ImageToHtml(Parameter$)
                 If Image$ <> ""
                   TagHtml$ = ReplaceString(TagHtml$, "$im", Image$)
                 Else
@@ -1539,20 +1647,20 @@ Module HelpTool
               EndIf
               If FindString(TagHtml$, "$lg") Or FindString(TagHtml$, "$lt") ; rest of the line, with / without the spaces around
                 ParameterStart = Position
-                Position       = FindString(Text$, #LF$, Position)
-                Line$          = Mid(Text$, ParameterStart, Position - ParameterStart)
-                TagHtml$       = ReplaceString(TagHtml$, "$lg", Line$)
-                TagHtml$       = ReplaceString(TagHtml$, "$lt", Trim(Line$))
+                Position = FindString(Text$, #LF$, Position)
+                Line$ = Mid(Text$, ParameterStart, Position - ParameterStart)
+                TagHtml$ = ReplaceString(TagHtml$, "$lg", Line$)
+                TagHtml$ = ReplaceString(TagHtml$, "$lt", Trim(Line$))
               EndIf
             EndIf
             
             If LCase(Tag$) = "os"
               ; Like DocMaker: the block of another OS is skipped up to the next @OS, @EndOS, @CommandList, @SupportedOS or @Function
               ParameterStart = Position
-              Position       = FindString(Text$ + #LF$, #LF$, Position)
+              Position = FindString(Text$ + #LF$, #LF$, Position)
               If LCase(Trim(Mid(Text$, ParameterStart, Position - ParameterStart))) <> LCase(OS$)
                 LowerText$ = LCase(Text$)
-                BlockEnd   = 0
+                BlockEnd = 0
                 For i = 1 To 5
                   Found = FindString(LowerText$, #LF$ + StringField("@os ,@endos,@commandlist,@supportedos,@function ", i, ","), Position)
                   If Found And (BlockEnd = 0 Or Found < BlockEnd)
@@ -1572,7 +1680,7 @@ Module HelpTool
             ; Blocks
             If Tag$ = "Code"
               TextStart = Position
-              Position  = FindString(Text$, "@EndCode", Position, #PB_String_NoCase) - 1
+              Position = FindString(Text$, "@EndCode", Position, #PB_String_NoCase) - 1
               If Position = -1
                 AddError("missing : @EndCode")
                 Break
@@ -1587,7 +1695,7 @@ Module HelpTool
             
             If Tag$ = "FormatIf"
               TextStart = Position
-              Position  = FindString(Text$, "@FormatEndIf", Position, #PB_String_NoCase) - 1
+              Position = FindString(Text$, "@FormatEndIf", Position, #PB_String_NoCase) - 1
               If Position = -1
                 AddError("missing : @FormatEndIf")
                 Break
@@ -1597,7 +1705,7 @@ Module HelpTool
             
             If Tag$ = "HTML"
               TextStart = Position
-              Position  = FindString(Text$, "@EndHTML", Position, #PB_String_NoCase) - 1
+              Position = FindString(Text$, "@EndHTML", Position, #PB_String_NoCase) - 1
               If Position = -1
                 AddError("missing : @EndHTML")
                 Break
@@ -1647,7 +1755,7 @@ Module HelpTool
     Html$ = RemoveString(Html$, #TAB$)
     Repeat
       LineStart = LineEnd + 1
-      LineEnd   = FindString(Html$, #LF$, LineStart)
+      LineEnd = FindString(Html$, #LF$, LineStart)
       If LineEnd = 0
         Break
       EndIf
@@ -1696,14 +1804,14 @@ Module HelpTool
   ;
   Procedure.s MainGuideContents()
     ProcedureReturn "@Section " + Translate("General", "Général", "Allgemein") + #LF$ +
-                                  ContentsLink("intro", "Introduction", "Introduction", "Einführung") +
-                                  ContentsLink("avertis", "Terms & Conditions", "Conditions", "Rechtliches") +
-                                  ContentsLink("system", "Requirements", "Prérequis", "Systemvoraussetzungen") +
-                                  ContentsLink("install", "Installation", "Installation", "Installation") +
-                                  ContentsLink("order", "Ordering", "Commande", "Bestellen") +
-                                  ContentsLink("contact", "Contact Us", "Contacts", "Kontakt zu uns") +
-                                  ContentsLink("greats", "Acknowledgements", "Remerciements", "Danksagungen") +
-                                  ContentsLink("history", "History", "Historique", "Geschichte")
+                    ContentsLink("intro",   "Introduction",       "Introduction",  "Einführung") +
+                    ContentsLink("avertis", "Terms & Conditions", "Conditions",    "Rechtliches") +
+                    ContentsLink("system",  "Requirements",       "Prérequis",     "Systemvoraussetzungen") +
+                    ContentsLink("install", "Installation",       "Installation",  "Installation") +
+                    ContentsLink("order",   "Ordering",           "Commande",      "Bestellen") +
+                    ContentsLink("contact", "Contact Us",         "Contacts",      "Kontakt zu uns") +
+                    ContentsLink("greats",  "Acknowledgements",   "Remerciements", "Danksagungen") +
+                    ContentsLink("history", "History",            "Historique",    "Geschichte")
   EndProcedure
   
   
@@ -1721,16 +1829,16 @@ Module HelpTool
     
     IsEnabled = #True
     Repeat
-      Line$      = ReadString(File)
+      Line$ = ReadString(File)
       FirstChar$ = Left(Line$, 1)
       If IsPreformatted = #False And LCase(Left(LTrim(Line$), 13)) = "@examplefile " ; often indented: stays on its own line (read up to the end of the line)
-        Line$      = LTrim(Line$)
+        Line$ = LTrim(Line$)
         FirstChar$ = "@"
       EndIf
       If FirstChar$ <> "@" ; indented block tag (accepted by DocMaker): handled like at the line start, or the block formatting is lost
         Select LCase(StringField(Trim(ReplaceString(Line$, #TAB$, " ")), 1, " "))
           Case "@code", "@endcode", "@fixedfont", "@endfixedfont", "@syntax", "@description"
-            Line$      = Trim(ReplaceString(Line$, #TAB$, " "))
+            Line$ = Trim(ReplaceString(Line$, #TAB$, " "))
             FirstChar$ = "@"
         EndSelect
       EndIf
@@ -1740,8 +1848,8 @@ Module HelpTool
       
       If FirstChar$ = "@"
         Position = 1
-        Tag$     = ""
-        Char$    = ""
+        Tag$ = ""
+        Char$ = ""
         Repeat
           Position + 1
           Tag$ + Char$
@@ -1754,19 +1862,19 @@ Module HelpTool
           Case "endcode", "endfixedfont", "description"
             IsPreformatted = #False
           Case "formatif"
-            Line$          = "@HTML"
+            Line$ = "@HTML"
             IsPreformatted = #True
           Case "formatelse"
             IsEnabled = #False
           Case "formatendif"
-            Line$          = "@EndHTML"
-            IsEnabled      = #True
+            Line$ = "@EndHTML"
+            IsEnabled = #True
             IsPreformatted = #False
         EndSelect
       EndIf
       
       WasText = IsText
-      IsText  = Bool(FindString("@;", FirstChar$) = 0)
+      IsText = Bool(FindString("@;", FirstChar$) = 0)
       If IsPreformatted = #False
         Line$ = Trim(Line$)
       EndIf
@@ -1814,7 +1922,7 @@ Module HelpTool
       Destination$ + "/"
     EndIf
     
-    If FileSize(Source$) <> - 2
+    If FileSize(Source$) <> -2
       ProcedureReturn "Help source not found: " + Source$ + #LF$
     EndIf
     If MakePath(Destination$) = 0
@@ -1823,7 +1931,7 @@ Module HelpTool
     
     For i = 1 To CountString(#Languages$, ",") + 1
       Language$ = StringField(#Languages$, i, ",")
-      If FileSize(Source$ + Language$) <> - 2
+      If FileSize(Source$ + Language$) <> -2
         Continue
       EndIf
       InitLanguage()
@@ -1882,7 +1990,7 @@ Module HelpTool
     
     ; The help is built in a temporary folder, then compressed (relative paths with '/', at the archive root)
     TempPath$ = GetTemporaryDirectory() + "HelpTool_" + Str(ElapsedMilliseconds()) + "/"
-    Errors$   = BuildHelp(Source$, TempPath$)
+    Errors$ = BuildHelp(Source$, TempPath$)
     If FileSize(TempPath$) = -2
       UseZipPacker()
       MakePath(GetPathPart(Destination$))
@@ -1991,7 +2099,7 @@ Module HelpTool
     ClearList(FavoriteItems$())
     ClearGadgetItems(GadgetFavoritesList)
     ForEach Sorted()
-      AddGadgetItem(GadgetFavoritesList, - 1, Sorted()\Page\Title$)
+      AddGadgetItem(GadgetFavoritesList, -1, Sorted()\Page\Title$)
       AddElement(FavoriteItems$())
       FavoriteItems$() = Sorted()\Page\Name$
     Next
@@ -2049,9 +2157,9 @@ Module HelpTool
     CurrentPageName$ = Name$
     
     SetPageHtml(PageToHtml(Name$))
-    HistoryPosition                                                                  = ListIndex(History$())
-    DisableGadget(GadgetBack, Bool(HistoryPosition                                   = 0))
-    DisableGadget(GadgetForward, Bool(HistoryPosition                                = ListSize(History$()) - 1))
+    HistoryPosition = ListIndex(History$())
+    DisableGadget(GadgetBack, Bool(HistoryPosition = 0))
+    DisableGadget(GadgetForward, Bool(HistoryPosition = ListSize(History$()) - 1))
     HideGadget(GadgetEdit, Bool(IsArchive And *CurrentPage And *CurrentPage\UserLib$ = ""))
     UpdateFavoriteState()
     
@@ -2067,7 +2175,7 @@ Module HelpTool
   EndProcedure
   
   
-  Procedure.s FindExampleFile(Name$) ; IDE: path of the real example file (so the relative paths to its data are working)
+  Procedure.s FindExampleFile(Name$) ; path of the real example file (so the relative paths to its data are working)
     Protected Path$, i
     
     For i = 1 To 2
@@ -2086,7 +2194,13 @@ Module HelpTool
       If FileSize(Path$ + "Examples/3D/" + Name$) > 0
         ProcedureReturn Path$ + "Examples/3D/" + Name$
       EndIf
+      If FileSize(Path$ + "Examples/" + Name$) > 0 ; SpiderBasic: the examples aren't in sub-folders
+        ProcedureReturn Path$ + "Examples/" + Name$
+      EndIf
       If i = 2
+        If FileSize(Path$ + Name$) > 0 ; SpiderBasic install
+          ProcedureReturn Path$ + Name$
+        EndIf
         If FileSize(Path$ + "sources/" + Name$) > 0 ; lowercase: the Linux install (Windows and macOS are not case sensitive)
           ProcedureReturn Path$ + "sources/" + Name$
         EndIf
@@ -2108,15 +2222,16 @@ Module HelpTool
     Protected File$, Code$, From$, *Page.HelpPage
     
     If FindPage(PageName$) = 0
-      CompilerIf Not #Standalone
-        File$ = FindExampleFile(Name$)
-      CompilerEndIf
+      File$ = FindExampleFile(Name$)
       If File$ <> ""
         Code$ = ReadTextFile(File$, #False)
       Else
         Code$ = ReadHelpFile("Examples/Sources/" + Name$, #False)
         If Code$ = ""
           Code$ = ReadHelpFile("Examples/3D/" + Name$, #False)
+        EndIf
+        If Code$ = ""
+          Code$ = ReadHelpFile("Examples/" + Name$, #False) ; SpiderBasic
         EndIf
       EndIf
       If Code$ = ""
@@ -2126,10 +2241,10 @@ Module HelpTool
       
       From$ = CurrentPageName$
       AddElement(ExamplePages()) ; not in Pages(): an example must not appear in the search results once visited
-      *Page               = @ExamplePages()
-      *Page\Name$         = PageName$
-      *Page\Title$        = Name$
-      *Page\Source$       = "@Code" + #LF$ + Code$ + #LF$ + "@EndCode" + #LF$
+      *Page = @ExamplePages()
+      *Page\Name$   = PageName$
+      *Page\Title$  = Name$
+      *Page\Source$ = "@Code" + #LF$ + Code$ + #LF$ + "@EndCode" + #LF$
       *PageMap(PageName$) = *Page
       *Page\ExampleFile$  = Name$
       *Page\ContentsItem  = -1
@@ -2153,8 +2268,8 @@ Module HelpTool
     Protected Type$, Value$, File$, Code$, FileName$, Source$, Position, i
     
     Message$ = Mid(Message$, 3, Len(Message$) - 4)
-    Type$    = Left(Message$, 2)
-    Value$   = Trim(Mid(Message$, 4))
+    Type$  = Left(Message$, 2)
+    Value$ = Trim(Mid(Message$, 4))
     
     If Left(Type$, 1) = "c" And *CurrentPage And *CurrentPage\ExampleFile$ <> "" ; buttons of an example page: they work on the file (IDE: the real file)
       Type$  = "f" + Mid(Type$, 2)
@@ -2186,7 +2301,7 @@ Module HelpTool
         For i = 0 To Val(Value$)
           Position = FindString(Source$, "@Code", Position + 1)
         Next i
-        Code$     = ExtractBetween(Source$, "@Code", "@EndCode", Position - 5)
+        Code$ = ExtractBetween(Source$, "@Code", "@EndCode", Position - 5)
         FileName$ = *CurrentPage\Name$ + "_ex" + Value$ + ".pb"
         
       Case "z" ; zm: zoom changed in the page (Ctrl+wheel, Ctrl +/-): kept for the next pages
@@ -2194,13 +2309,14 @@ Module HelpTool
         ProcedureReturn
         
       Case "f" ; example file
-        CompilerIf Not #Standalone
-          File$ = FindExampleFile(Value$)
-        CompilerEndIf
+        File$ = FindExampleFile(Value$)
         If File$ = ""
           Code$ = ReadHelpFile("Examples/Sources/" + Value$, #False)
           If Code$ = ""
             Code$ = ReadHelpFile("Examples/3D/" + Value$, #False)
+          EndIf
+          If Code$ = ""
+            Code$ = ReadHelpFile("Examples/" + Value$, #False) ; SpiderBasic
           EndIf
         EndIf
         FileName$ = Value$
@@ -2221,14 +2337,17 @@ Module HelpTool
     EndIf
     
     CompilerIf #Standalone
+      If Code$ = "" And File$ <> ""
+        Code$ = ReadTextFile(File$, #False)
+      EndIf
       If Code$ <> ""
         File$ = GetTemporaryDirectory() + FileName$
         WriteTextFile(File$, Code$)
         Select Mid(Type$, 2, 1)
           Case "o"
-            RunProgram(#PB_Compiler_Home + "PureBasic", #DQUOTE$ + File$ + #DQUOTE$, GetTemporaryDirectory(), #PB_Program_Hide)
+            RunProgram(#PB_Compiler_Home + #IdeExecutable$, #DQUOTE$ + File$ + #DQUOTE$, GetTemporaryDirectory(), #PB_Program_Hide)
           Case "r"
-            RunProgram(#DQUOTE$ + #PB_Compiler_Home + "Compilers\pbcompiler" + #DQUOTE$, #DQUOTE$ + File$ + #DQUOTE$, GetTemporaryDirectory(), #PB_Program_Hide)
+            RunProgram(#PB_Compiler_Home + #CompilerExecutable$, #DQUOTE$ + File$ + #DQUOTE$, GetTemporaryDirectory(), #PB_Program_Hide)
         EndSelect
       EndIf
       
@@ -2267,9 +2386,9 @@ Module HelpTool
       Protected OldGadgetList, Window, Gadget
       
       If Result = -1
-        Result        = #True
+        Result = #True
         OldGadgetList = UseGadgetList(0)
-        Window        = OpenWindow(#PB_Any, 0, 0, 10, 10, "", #PB_Window_Invisible)
+        Window = OpenWindow(#PB_Any, 0, 0, 10, 10, "", #PB_Window_Invisible)
         If Window
           Gadget = WebViewGadget(#PB_Any, 0, 0, 10, 10)
           If Gadget
@@ -2394,7 +2513,7 @@ Module HelpTool
     HideGadget(GadgetSearchList, #True)
     ClearGadgetItems(GadgetSearchList)
     ForEach Results()
-      AddGadgetItem(GadgetSearchList, - 1, Results()\Page\Title$)
+      AddGadgetItem(GadgetSearchList, -1, Results()\Page\Title$)
       SetGadgetItemData(GadgetSearchList, Item, Results()\Page)
       Item + 1
     Next
@@ -2429,9 +2548,9 @@ Module HelpTool
     AreaHeight = GadgetHeight(GadgetChips)
     For Pass = 0 To 1 ; pass 0: no vertical scrollbar, pass 1: room reserved for it
       InnerWidth = AreaWidth - 2 * Pad - 4 - Pass * ChipsScrollbarWidth
-      x          = Pad
-      y          = Pad
-      MaxRight   = 0
+      x = Pad
+      y = Pad
+      MaxRight = 0
       ForEach Chips()
         If x + Chips()\Width > InnerWidth And x > Pad
           x = Pad
@@ -2461,6 +2580,7 @@ Module HelpTool
     Protected w, h, Height, Bar, Applied
     Static ChipsW, ChipsH
     
+    SearchFit()
     If IsGadget(GadgetChips) = 0
       ProcedureReturn
     EndIf
@@ -2474,7 +2594,7 @@ Module HelpTool
         EndIf
         SetGadgetState(GadgetChipsSplitter, Height - ChipsAreaHeight - Bar)
         ChipsHeightPending = #False
-        Applied            = #True
+        Applied = #True
       EndIf
     EndIf
     
@@ -2495,6 +2615,131 @@ Module HelpTool
   EndProcedure
   
   
+  ; (Re)creates the chips: one per library, plus Reference (pages outside a library) and All.
+  ;   Procedure ChipsBuild()
+  ;     Protected Dummy, LibName$, Selected, Image, PadX, PadY
+  ;     NewMap LibraryOfFile$()
+  ;     NewMap LibraryNames()
+  ;     NewMap PreviousSelection()
+  ; 
+  ;     If IsGadget(GadgetChips) = 0
+  ;       ProcedureReturn
+  ;     EndIf
+  ;     ClearGadgetItems(GadgetSearchList) ; the previous results point to pages which are freed
+  ;     ForEach Chips() ; only the buttons: the scroll area belongs to the dialog
+  ;       If IsGadget(Chips()\Gadget)
+  ;         If Chips()\IsAll = #False And GetGadgetState(Chips()\Gadget) ; selection kept when the help is reloaded
+  ;           PreviousSelection(Chips()\Name$) = 1
+  ;         EndIf
+  ;         FreeGadget(Chips()\Gadget)
+  ;       EndIf
+  ;     Next
+  ;     ClearList(Chips())
+  ;     If ChipFont And ChipFontSize <> ZoomedSize(#ChipFontSize) ; zoom changed: the buttons are freed, the font can be replaced
+  ;       FreeFont(ChipFont)
+  ;       ChipFont = 0
+  ;     EndIf
+  ; 
+  ;     ; library of a file = title of its lib_ page
+  ;     ForEach Pages()
+  ;       If Left(Pages()\Name$, 4) = "lib_" And Pages()\UserLib$ = ""
+  ;         LibraryOfFile$(Pages()\File$) = Pages()\Title$
+  ;       EndIf
+  ;     Next
+  ;     ForEach Pages()
+  ;       If Pages()\UserLib$ <> ""
+  ;         Pages()\Group$ = Pages()\UserLib$
+  ;       ElseIf FindMapElement(LibraryOfFile$(), Pages()\File$)
+  ;         Pages()\Group$ = LibraryOfFile$()
+  ;       Else
+  ;         Pages()\Group$ = #GroupReference$
+  ;       EndIf
+  ;       LibraryNames(Pages()\Group$) = 1
+  ;     Next
+  ; 
+  ;     ; order: All, Reference, then the libraries alphabetically
+  ;     ForEach LibraryNames()
+  ;       LibName$ = MapKey(LibraryNames())
+  ;       If LibName$ <> #GroupReference$
+  ;         AddElement(Chips())
+  ;         Chips()\Name$ = LibName$
+  ;       EndIf
+  ;     Next
+  ;     SortStructuredList(Chips(), #PB_Sort_Ascending | #PB_Sort_NoCase, OffsetOf(ChipInfo\Name$), #PB_String)
+  ;     If FindMapElement(LibraryNames(), #GroupReference$)
+  ;       AddElement(Chips())
+  ;       MoveElement(Chips(), #PB_List_First)
+  ;       Chips()\Name$ = #GroupReference$
+  ;     EndIf
+  ;     AddElement(Chips())
+  ;     MoveElement(Chips(), #PB_List_First)
+  ;     Chips()\Name$ = "All"
+  ;     Chips()\IsAll = #True
+  ; 
+  ;     ForEach Chips()
+  ;       If Chips()\IsAll
+  ;         Chips()\Caption$ = Text_All$
+  ;       ElseIf Chips()\Name$ = #GroupReference$
+  ;         Chips()\Caption$ = Text_Reference$
+  ;       Else
+  ;         Chips()\Caption$ = Chips()\Name$
+  ;       EndIf
+  ;     Next
+  ; 
+  ;     OpenGadgetList(GadgetChips)
+  ;     ; chip size = text size with the small font + the padding of a button, measured with the default font (on Linux, the required size
+  ;     ; of a button doesn't follow its font before it is shown)
+  ;     If ChipFont = 0
+  ;       ChipFontSize = ZoomedSize(#ChipFontSize)
+  ;       ChipFont = LoadFont(#PB_Any, #ChipFontName$, ChipFontSize)
+  ;     EndIf
+  ;     Dummy = ButtonGadget(#PB_Any, 0, 0, 0, 0, "Abc")
+  ;     Image = CreateImage(#PB_Any, 1, 1)
+  ;     If Image And StartDrawing(ImageOutput(Image))
+  ;       DrawingFont(GetGadgetFont(#PB_Default))
+  ;       PadX = GadgetWidth(Dummy, #PB_Gadget_RequiredSize) - DesktopUnscaledX(TextWidth("Abc"))
+  ;       PadY = GadgetHeight(Dummy, #PB_Gadget_RequiredSize) - DesktopUnscaledY(TextHeight("Abc"))
+  ;       If ChipFont
+  ;         DrawingFont(FontID(ChipFont))
+  ;       EndIf
+  ;       ChipHeight = DesktopUnscaledY(TextHeight("Abc")) + PadY
+  ;       ForEach Chips()
+  ;         Chips()\Width = DesktopUnscaledX(TextWidth(Chips()\Caption$)) + PadX
+  ;       Next
+  ;       StopDrawing()
+  ;     EndIf
+  ;     If Image
+  ;       FreeImage(Image)
+  ;     EndIf
+  ;     FreeGadget(Dummy)
+  ;     If ChipsScrollbarWidth = 0 ; required width of a vertical scrollbar (logical units), measured here: a gadget list must be open
+  ;       Dummy = ScrollBarGadget(#PB_Any, -10, 0, 0, 100, 0, 1, 1, #PB_ScrollBar_Vertical)
+  ;       ChipsScrollbarWidth = GadgetWidth(Dummy, #PB_Gadget_RequiredSize)
+  ;       FreeGadget(Dummy)
+  ;     EndIf
+  ; 
+  ;     ForEach Chips() ; the buttons go inside the scroll area created by the dialog
+  ;       Chips()\Gadget = ButtonGadget(#PB_Any, 0, 0, Chips()\Width, ChipHeight, Chips()\Caption$, #PB_Button_Toggle)
+  ;       If ChipFont
+  ;         SetGadgetFont(Chips()\Gadget, FontID(ChipFont))
+  ;       EndIf
+  ;       If Chips()\IsAll = #False And FindMapElement(PreviousSelection(), Chips()\Name$)
+  ;         SetGadgetState(Chips()\Gadget, 1)
+  ;         Selected + 1
+  ;       EndIf
+  ;     Next
+  ;     ForEach Chips()
+  ;       If Chips()\IsAll
+  ;         SetGadgetState(Chips()\Gadget, Bool(Selected = 0)) ; All pressed: no library selected
+  ;       EndIf
+  ;     Next
+  ;     CloseGadgetList()
+  ;     If ApplyColorsCallback
+  ;       ApplyColorsCallback(GadgetChips)
+  ;     EndIf
+  ;     ChipsPlace(#True)
+  ;     SearchPages(#True) ; the list has been emptied above: fills it again for the current text and selection
+  ;   EndProcedure
   ; (Re)creates the chips: one per library, plus Reference (pages outside a library) and All.
   Procedure ChipsBuild()
     Protected Dummy, LibName$, Selected
@@ -2606,6 +2851,13 @@ Module HelpTool
     SearchPages(#True) ; the list has been emptied above: fills it again for the current text and selection
   EndProcedure
   
+  ; Zoom changed: the chips are rebuilt only if their font size changes (before the first ChipsBuild(), it will use the current zoom).
+  Procedure ChipsZoomChanged()
+    If IsGadget(GadgetChips) And ListSize(Chips()) > 0 And ChipFontSize <> ZoomedSize(#ChipFontSize)
+      ChipsBuild()
+    EndIf
+  EndProcedure
+  
   
   ; Click on a chip: All clears the selection, otherwise All is pressed only if nothing is selected.
   Procedure ChipClick(Gadget)
@@ -2666,7 +2918,7 @@ Module HelpTool
     CompilerIf #Standalone
       Xml$ = "<window id='#PB_Any' name='help' text='PureBasic' minwidth='500' minheight='400' flags='#PB_Window_ScreenCentered | #PB_Window_SystemMenu | #PB_Window_SizeGadget'>" +
              "  <hbox>" +
-             "    <splitter name='splitter' flags='#PB_Splitter_Vertical' firstmin='20' secondmin='auto'>" +
+             "    <splitter name='splitter' flags='#PB_Splitter_Vertical | #PB_Splitter_FirstFixed' firstmin='20' secondmin='auto'>" +
              "      <panel name='panel' maxwidth='150'>" +
              Tabs$ +
              "        </panel>" +
@@ -2703,7 +2955,7 @@ Module HelpTool
              "      <buttonimage name='favorite' width='" + ButtonSize + "' height='" + ButtonSize + "' flags='#PB_Button_Toggle' />" +
              "      <buttonimage name='edit' width='" + ButtonSize + "' height='" + ButtonSize + "' />" +
              "      </hbox>" +
-             "    <splitter name='splitter' flags='#PB_Splitter_Vertical' firstmin='0' secondmin='auto'>" +
+             "    <splitter name='splitter' flags='#PB_Splitter_Vertical | #PB_Splitter_FirstFixed' firstmin='0' secondmin='auto'>" +
              "      <panel name='panel' invisible='yes'>" +
              Tabs$ +
              "        </panel>" +
@@ -2723,7 +2975,7 @@ Module HelpTool
     UseDialogWebViewGadget()
     
     DialogXML = ParseXML(#PB_Any, Xml$)
-    Dialog    = CreateDialog(#PB_Any)
+    Dialog = CreateDialog(#PB_Any)
     CompilerIf #Standalone
       OpenXMLDialog(Dialog, DialogXML, "help")
       StandaloneWindow = DialogWindow(Dialog)
@@ -2732,45 +2984,45 @@ Module HelpTool
       GadgetRoot = DialogGadget(Dialog, "help")
     CompilerEndIf
     
-    GadgetPanel         = DialogGadget(Dialog, "panel")
-    GadgetContents      = DialogGadget(Dialog, "contents")
-    GadgetSearch        = DialogGadget(Dialog, "search")
-    GadgetSearchList    = DialogGadget(Dialog, "searchlist")
-    GadgetChips         = DialogGadget(Dialog, "chips")
+    GadgetPanel      = DialogGadget(Dialog, "panel")
+    GadgetContents   = DialogGadget(Dialog, "contents")
+    GadgetSearch     = DialogGadget(Dialog, "search")
+    GadgetSearchList = DialogGadget(Dialog, "searchlist")
+    GadgetChips      = DialogGadget(Dialog, "chips")
     GadgetChipsSplitter = DialogGadget(Dialog, "chipssplitter")
     ChipsHeightPending  = #True
-    GadgetBack          = DialogGadget(Dialog, "back")
-    GadgetForward       = DialogGadget(Dialog, "forward")
-    GadgetHome          = DialogGadget(Dialog, "home")
-    GadgetFavorite      = DialogGadget(Dialog, "favorite")
+    GadgetBack       = DialogGadget(Dialog, "back")
+    GadgetForward    = DialogGadget(Dialog, "forward")
+    GadgetHome       = DialogGadget(Dialog, "home")
+    GadgetFavorite   = DialogGadget(Dialog, "favorite")
     GadgetFavoritesList = DialogGadget(Dialog, "favorites")
-    GadgetEdit          = DialogGadget(Dialog, "edit")
+    GadgetEdit       = DialogGadget(Dialog, "edit")
     DisableGadget(GadgetContents, #False)
     
     CompilerIf #Standalone
       GadgetLanguage = DialogGadget(Dialog, "language")
       For i = 1 To CountString(#Languages$, ",") + 1
-        AddGadgetItem(GadgetLanguage, - 1, StringField(#Languages$, i, ","))
+        AddGadgetItem(GadgetLanguage, -1, StringField(#Languages$, i, ","))
       Next i
       SetGadgetText(GadgetLanguage, Language$)
       
       GadgetOS = DialogGadget(Dialog, "os")
-      AddGadgetItem(GadgetOS, - 1, "Windows")
-      AddGadgetItem(GadgetOS, - 1, "MacOS")
-      AddGadgetItem(GadgetOS, - 1, "Linux")
+      AddGadgetItem(GadgetOS, -1, "Windows")
+      AddGadgetItem(GadgetOS, -1, "MacOS")
+      AddGadgetItem(GadgetOS, -1, "Linux")
       SetGadgetText(GadgetOS, OS$)
       
     CompilerElse ; the language and the OS are the IDE ones
-      GadgetLanguage     = -1
-      GadgetOS           = -1
+      GadgetLanguage = -1
+      GadgetOS = -1
       GadgetShowContents = DialogGadget(Dialog, "showcontents")
       GadgetToolTip(GadgetShowContents, Text_ShowContents$)
       If IsImage(ImageContents) : SetGadgetAttribute(GadgetShowContents, #PB_Button_Image, ImageID(ImageContents)) : EndIf
-      If IsImage(ImageBack) : SetGadgetAttribute(GadgetBack, #PB_Button_Image, ImageID(ImageBack)) : EndIf
-      If IsImage(ImageForward) : SetGadgetAttribute(GadgetForward, #PB_Button_Image, ImageID(ImageForward)) : EndIf
-      If IsImage(ImageHome) : SetGadgetAttribute(GadgetHome, #PB_Button_Image, ImageID(ImageHome)) : EndIf
-      If IsImage(ImageFavorite) : SetGadgetAttribute(GadgetFavorite, #PB_Button_Image, ImageID(ImageFavorite)) : EndIf
-      If IsImage(ImageEdit) : SetGadgetAttribute(GadgetEdit, #PB_Button_Image, ImageID(ImageEdit)) : EndIf
+      If IsImage(ImageBack)     : SetGadgetAttribute(GadgetBack,         #PB_Button_Image, ImageID(ImageBack))     : EndIf
+      If IsImage(ImageForward)  : SetGadgetAttribute(GadgetForward,      #PB_Button_Image, ImageID(ImageForward))  : EndIf
+      If IsImage(ImageHome)     : SetGadgetAttribute(GadgetHome,         #PB_Button_Image, ImageID(ImageHome))     : EndIf
+      If IsImage(ImageFavorite) : SetGadgetAttribute(GadgetFavorite,     #PB_Button_Image, ImageID(ImageFavorite)) : EndIf
+      If IsImage(ImageEdit)     : SetGadgetAttribute(GadgetEdit,         #PB_Button_Image, ImageID(ImageEdit))     : EndIf
       If ApplyColorsCallback
         ApplyColorsCallback(GadgetContents)
         ApplyColorsCallback(GadgetSearch)
@@ -2800,15 +3052,20 @@ Module HelpTool
     
     GadgetSplitter = DialogGadget(Dialog, "splitter")
     CompilerIf #Standalone
-      SetGadgetState(GadgetSplitter, 150)
       If IsArchive ; the archive has only one language
         HideGadget(GadgetLanguage, #True)
         HideGadget(GadgetOS, #True)
       EndIf
       ResizeWindow(StandaloneWindow, StandaloneX, StandaloneY, StandaloneWidth, StandaloneHeight)
+      If SplitterPosition <= 0
+        SplitterPosition = 150
+      EndIf
+      SetGadgetState(GadgetSplitter, SplitterPosition) ; after the resize of the window
     CompilerElse
       SetGadgetState(GadgetSplitter, 0) ; contents hidden by default
     CompilerEndIf
+    
+    ApplyZoomFont() ; after ApplyColorsCallback(): the IDE font
   EndProcedure
   
   
@@ -2835,6 +3092,22 @@ Module HelpTool
       EndIf
     CompilerEndIf
   EndProcedure
+  
+  
+  Procedure SetIndexWidth(Value)
+    If Value > 0
+      SplitterPosition = Value ; applied when the dialog (standalone) or the contents (IDE) are displayed
+    EndIf
+  EndProcedure
+  
+  
+  Procedure GetIndexWidth()
+    If IsGadget(GadgetSplitter) And GetGadgetState(GadgetSplitter) > 0 And (ContentsVisible Or #Standalone) ; else the contents are hidden (IDE)
+      SplitterPosition = GetGadgetState(GadgetSplitter)
+    EndIf
+    ProcedureReturn SplitterPosition
+  EndProcedure
+  
   
   CompilerIf #Standalone = #False ; IDE only: the hidden contents (the splitter of the standalone dialog is a normal one)
     
@@ -2876,7 +3149,7 @@ Module HelpTool
       If Width < 0
         Width = 8
       EndIf
-      ResizeGadget(GadgetSplitter, - Width, #PB_Ignore, GadgetWidth(GadgetRoot) + Width, #PB_Ignore) ; the dialog puts the splitter on the whole root width
+      ResizeGadget(GadgetSplitter, -Width, #PB_Ignore, GadgetWidth(GadgetRoot) + Width, #PB_Ignore) ; the dialog puts the splitter on the whole root width
     EndProcedure
     
     
@@ -2933,7 +3206,7 @@ Module HelpTool
     If *CurrentPage And *CurrentPage\File$ <> ""
       If GetFileDate(PageDirectory(*CurrentPage) + *CurrentPage\File$, #PB_Date_Modified) - LastReloadDate >= 2
         LastReloadDate = Date()
-        Name$          = *CurrentPage\Name$
+        Name$ = *CurrentPage\Name$
         LoadHelp()
         DisplayPage(Name$)
       EndIf
@@ -3021,13 +3294,16 @@ Module HelpTool
   
   
   ;- ----- Standalone tool
-  
+  ;**************************
+  ;When updating
+  ;USE THE OLD CHIPSBUILD()
+  ;****************************
   Declare StandalonePreferences(state)
   
   ;StandaloneKillApp
   ; https://www.purebasic.fr/english/viewtopic.php?p=630493&hilit=Structure+udtListWindows#p630493
   ; Author  : mk-soft
-    
+  
   Structure udtListWindows
     Name.s
     Class.s
@@ -3341,7 +3617,7 @@ Module HelpTool
   
   
   Procedure StandaloneInit()
-
+    
     ;Index
     Global Text_Index$
     Global GadgetIndex, GadgetIndexList, ShowIndex
@@ -3362,14 +3638,14 @@ Module HelpTool
     
     ;The first time, there is no ini file, so let's manage the language to use
     Select OSLanguage()
-          Case "fr"
-            Language$ = "French"
-          Case"de"
-            Language$ = "German" 
-          Default
-            Language$ = "English"
-        EndSelect
- 
+      Case "fr"
+        Language$ = "French"
+      Case"de"
+        Language$ = "German" 
+      Default
+        Language$ = "English"
+    EndSelect
+    
     ;Popup menu
     Enumeration
       #MenuText_Font
@@ -3420,7 +3696,7 @@ Module HelpTool
     CloseSubMenu()
     MenuBar()
     MenuItem(#MenuIndex, mIndex$)
-        
+    
     ;Menu: check the good item
     Select Language$
       Case "French"
@@ -3508,7 +3784,7 @@ Module HelpTool
       Data.q $1E54F1A3FB7B0F0B, $2FBC5F059CE6FC3, $41C9371AFE02E912, $3A7B8DBA41DE04DA, $D07BAEEAE097723B, $770192D705F4B81, $32DEEEC93EE05164, $B8F724884101BDBB
       Data.q $700FF43F5741ECE, $E63FA2BC98CACD, $AE444E4549000000, $826042
       end_open_content:
-
+      
       ; Binary data (512 bytes in 64 blocks, total 1200 bytes)
       cog:
       Data.q $A1A0A0D474E5089, $524448490D000000, $1000000010000000, $37FAB50000000408, $4D416704000000EA, $8A0537C8AF000041, $58457419000000E9, $72617774666F5374
@@ -3547,17 +3823,25 @@ Module HelpTool
     Global NewMap StandaloneTabData.StandaloneTabInfo()
     Global NewMap StandaloneLastTab.i() ; Enregistre le dernier onglet pour chaque PanelGadget (Clé = Str(Gadget)).
     
+    
   EndProcedure
   
   
   ;Set a font size for the contents treegadget and the panel
   Procedure StandaloneSetFontSize()
-    If Font
+    If Font;>0
       FreeFont(Font)
     EndIf
     Font = LoadFont(#PB_Any, "", GadgetFontSize)
+    
     SetGadgetFont(GadgetPanel, FontID(Font))
     SetGadgetFont(GadgetContents, FontID(Font))
+    SetGadgetFont(GadgetIndex, FontID(Font))
+    SetGadgetFont(GadgetIndexList, FontID(Font))
+    SetGadgetFont(GadgetSearch, FontID(Font))
+    SetGadgetFont(GadgetSearchList, FontID(Font))
+    SetGadgetFont(GadgetFavoritesList, FontID(Font))
+    
     RefreshDialog(Dialog)
   EndProcedure
   
@@ -3734,30 +4018,30 @@ Module HelpTool
     Protected i, c1, c2 
     Protected c1$, c2$, Res$
     
-      For i = 0 To CountGadgetItems(GadgetContents) - 1
-        c1 = GetGadgetItemColor(GadgetContents, i, #PB_Gadget_FrontColor)
-        c2 = GetGadgetItemColor(GadgetContents, i, #PB_Gadget_BackColor)
-        
-        If c1 = #PB_Default And c2 = #PB_Default
-          Continue
-        Else
-          If c1 <> #PB_Default
-            c1$ = Str(c1)
-          Else
-            c1$ = "-1"
-          EndIf
-          If c2 <> #PB_Default
-            c2$ = Str(c2)
-          Else
-            c2$ = "-1"
-          EndIf
-          ; DefaultContentsColor$="Gadget,-1,$E9DFDF|Window,-1,$E9DFDF"
-          Res$ + GetGadgetItemText(GadgetContents, i) + "," + c1$ + "," + c2$ + "|"
-        EndIf
-      Next i
-      Res$ = RTrim(Res$, #FavoritesSeparator$)
+    For i = 0 To CountGadgetItems(GadgetContents) - 1
+      c1 = GetGadgetItemColor(GadgetContents, i, #PB_Gadget_FrontColor)
+      c2 = GetGadgetItemColor(GadgetContents, i, #PB_Gadget_BackColor)
       
-      ProcedureReturn Res$
+      If c1 = #PB_Default And c2 = #PB_Default
+        Continue
+      Else
+        If c1 <> #PB_Default
+          c1$ = Str(c1)
+        Else
+          c1$ = "-1"
+        EndIf
+        If c2 <> #PB_Default
+          c2$ = Str(c2)
+        Else
+          c2$ = "-1"
+        EndIf
+        ; DefaultContentsColor$="Gadget,-1,$E9DFDF|Window,-1,$E9DFDF"
+        Res$ + GetGadgetItemText(GadgetContents, i) + "," + c1$ + "," + c2$ + "|"
+      EndIf
+    Next i
+    Res$ = RTrim(Res$, #FavoritesSeparator$)
+    
+    ProcedureReturn Res$
   EndProcedure
   
   
@@ -3898,27 +4182,27 @@ Module HelpTool
     BindGadgetEvent(GadgetContents, @StandaloneGadgetContentEvent())
     
     StandaloneSetSplitterPosition(SplitterPosition)
-   
+    
   EndProcedure
   
   Procedure StandalonePreferences(Save)
     Protected i, c1, c2, c1$, c2$, tmp$; Path$
     
-;      CompilerIf  #PB_Compiler_OS = #PB_OS_MacOS
-;         Path$ = GetPathPart(RTrim(GetPathPart(ProgramFilename()), #PS$)) + "Resources" + #PS$
-;       CompilerElse
-;         Path$ = GetPathPart(ProgramFilename())
-;       CompilerEndIf  
-      
-     
-      
+    ;      CompilerIf  #PB_Compiler_OS = #PB_OS_MacOS
+    ;         Path$ = GetPathPart(RTrim(GetPathPart(ProgramFilename()), #PS$)) + "Resources" + #PS$
+    ;       CompilerElse
+    ;         Path$ = GetPathPart(ProgramFilename())
+    ;       CompilerEndIf  
+    
+    
+    
     If Save
       
       SplitterPosition = GetGadgetState(GadgetSplitter)
       
       ;Management of contents colors
       tmp$ = StandaloneSetContentsColors()
-
+      
       If CreatePreferences(GetCurrentDirectory() + "HelpTool.ini")
         PreferenceComment("Language is a one of these strings: French  English  German")
         WritePreferenceString("Language", Language$)
@@ -3934,7 +4218,7 @@ Module HelpTool
         WritePreferenceLong("ChipsHeight", ChipsAreaHeight)
         WritePreferenceLong("ShowIndex", ShowIndex)
         WritePreferenceString("Favorites", GetFavorites())
-;         If FirtTime:tmp$ = DefaultContentsColor$:EndIf 
+        ;         If FirtTime:tmp$ = DefaultContentsColor$:EndIf 
         WritePreferenceString("ContentsColor", tmp$)
         ClosePreferences()
       EndIf
@@ -3999,6 +4283,7 @@ Module HelpTool
     EndIf
     OpenSource(HelpSource$)
     UserLibPath$ = #PB_Compiler_Home + "purelibraries/userlibraries/" ; lowercase: the Linux install
+    ExamplesPath$ = #PB_Compiler_Home + "examples/"                   ; the examples are not in Help.zip
     
     ;Create the GUI
     StandaloneCreateUserInterface()
@@ -4039,7 +4324,7 @@ Module HelpTool
     
     ;Set the visible content from preferences
     SelectedWord$ = GetEnvironmentVariable("PB_TOOL_Word")
-    If SelectedWord$
+    If SelectedWord$ And ContentTreeText2Pos(SelectedWord$)
       SetGadgetItemState(GadgetContents, ContentTreeText2Pos(SelectedWord$), #PB_Tree_Selected|#PB_Tree_Expanded)
       If GetGadgetState(GadgetContents) >= 0
         *Page = GetGadgetItemData(GadgetContents, GetGadgetState(GadgetContents))
@@ -4214,7 +4499,7 @@ Module HelpTool
                     ;StandaloneHideTab() is buggy with windows
                     SetWindowTitle(StandaloneWindow, "oldpurebasichelp")
                     RunStandalone(Language$, OS$)
-                     KillApp("oldpurebasichelp")
+                    KillApp("oldpurebasichelp")
                   CompilerElse
                     StandaloneHideTab(GadgetPanel, 1, ShowIndex)
                   CompilerEndIf
@@ -4225,14 +4510,14 @@ Module HelpTool
       EndIf
       
     Until Event = #PB_Event_CloseWindow
-   
+    
     ;Save preferences
     StandalonePreferences(#True)
   EndProcedure
   
   
   ; Checks the help sources of all the languages, and displays the errors
-  ; UNUSED ?
+  ;
   Procedure CheckSources()
     Protected Errors$, i
     
@@ -4257,16 +4542,16 @@ Module HelpTool
     Debug Errors$
     MessageRequester("Help sources check", Errors$)
   EndProcedure
-  ;- ----- END of Standalone
+  
   
   ;- ----- IDE embedding
   
   Procedure Setup(HelpLanguage$, HelpOS$, Source$, UserLibraries$, Examples$)
-    Language$   = HelpLanguage$
-    OS$         = HelpOS$
+    Language$ = HelpLanguage$
+    OS$ = HelpOS$
     HelpSource$ = Source$
-    OpenSource(HelpSource$) ; open zip
-    UserLibPath$  = UserLibraries$
+    OpenSource(HelpSource$)
+    UserLibPath$ = UserLibraries$
     ExamplesPath$ = Examples$
   EndProcedure
   
@@ -4325,7 +4610,7 @@ Module HelpTool
     ClearList(History$())
     CreateUserInterface()
     CompilerIf Not #Standalone
-      WaitingFirstPage     = #True
+      WaitingFirstPage = #True
       WaitingFirstPageTime = ElapsedMilliseconds()
       HideGadget(GadgetRoot, #True)
     CompilerEndIf
@@ -4336,6 +4621,7 @@ Module HelpTool
   
   
   Procedure Destroy()
+    GetIndexWidth() ; keeps the splitter position for the preferences
     UnbindEvent(#EVENTTYPE_JsMessage, @ProcessJsMessages(), HostWindow)
     ClearList(JsMessages$())
     WaitingFirstPage = #False
@@ -4345,22 +4631,28 @@ Module HelpTool
     If IsXML(DialogXML)
       FreeXML(DialogXML)
     EndIf
-    Dialog              = 0
-    DialogXML           = 0
-    GadgetRoot          = 0
-    GadgetShowContents  = -1
-    GadgetFavorite      = -1
+    Dialog = 0
+    DialogXML = 0
+    GadgetRoot = 0
+    GadgetShowContents = -1
+    GadgetFavorite = -1
     GadgetFavoritesList = -1
-    GadgetChips         = -1 ; the chip buttons are freed with the dialog
+    GadgetChips = -1 ; the chip buttons are freed with the dialog
     GadgetChipsSplitter = -1
-    ChipsHeightPending  = #False
+    ChipsHeightPending = #False
     ClearList(Chips())
     If ChipFont And IsFont(ChipFont)
       FreeFont(ChipFont)
     EndIf
-    ChipFont        = 0
+    ChipFont = 0
+    ChipFontSize = 0
+    If IsFont(ZoomFont) ; the gadgets are freed with the dialog
+      FreeFont(ZoomFont)
+    EndIf
+    ZoomFont = 0
+    ZoomFontSize = 0
     ContentsVisible = #False
-    *CurrentPage    = 0
+    *CurrentPage = 0
   EndProcedure
   
   
@@ -4393,8 +4685,7 @@ Module HelpTool
   
 EndModule
 
-;-
-;- ==== GO !
+
 CompilerIf #PB_Compiler_IsMainFile
   
   ; HelpTool --init <helpsourcepath> <helpdestinationpath>
@@ -4450,6 +4741,8 @@ CompilerElse
   
   
   Procedure.s HelpTool_Language(Source$)
+    Protected Language$
+    
     Select HelpToolLanguage$
       Case "English", "German", "French" ; language forced in the preferences
         Language$ = HelpToolLanguage$
@@ -4468,7 +4761,7 @@ CompilerElse
     If Right(Source$, 1) <> "/" And Right(Source$, 1) <> "\"
       Source$ + "/"
     EndIf
-    If FileSize(Source$) = -2 And FileSize(Source$ + Language$) <> - 2
+    If FileSize(Source$) = -2 And FileSize(Source$ + Language$) <> -2
       Language$ = "English"
     EndIf
     
@@ -4481,8 +4774,8 @@ CompilerElse
   Procedure HelpTool_LanguageIndex(Language$)
     Select Language$
       Case "English" : ProcedureReturn 1
-      Case "German" : ProcedureReturn 2
-      Case "French" : ProcedureReturn 3
+      Case "German"  : ProcedureReturn 2
+      Case "French"  : ProcedureReturn 3
     EndSelect
     ProcedureReturn 0 ; IDE language
   EndProcedure
@@ -4499,6 +4792,8 @@ CompilerElse
   
   
   Procedure.s HelpTool_ImageBase64(Image)
+    Protected *Buffer, Result$
+    
     If IsImage(Image)
       *Buffer = EncodeImage(Image, #PB_ImagePlugin_PNG)
       If *Buffer
@@ -4519,9 +4814,9 @@ CompilerElse
   ; Mix Color1 with Color2 (Ratio = 0.0 -> Color1, 1.0 -> Color2)
   ;
   Procedure HelpTool_MixColor(Color1, Color2, Ratio.f)
-    ProcedureReturn RGB(Red(Color1) + (Red(Color2) - Red(Color1)) * Ratio,
+    ProcedureReturn RGB(Red(Color1)   + (Red(Color2)   - Red(Color1))   * Ratio,
                         Green(Color1) + (Green(Color2) - Green(Color1)) * Ratio,
-                        Blue(Color1) + (Blue(Color2) - Blue(Color1)) * Ratio)
+                        Blue(Color1)  + (Blue(Color2)  - Blue(Color1))  * Ratio)
   EndProcedure
   
   
@@ -4530,20 +4825,22 @@ CompilerElse
   Global *HelpTool_HtmlBuffer, HelpTool_HtmlSize, HelpTool_HtmlLength
   
   Procedure HelpTool_HtmlWrite(*Text.Ascii, Length, Escape)
+    Protected *Output, *TextEnd
+    
     If HelpTool_HtmlLength + Length * 5 > HelpTool_HtmlSize ; worst case: every char escaped as "&amp;"
-      HelpTool_HtmlSize    = (HelpTool_HtmlLength + Length * 5) * 2
+      HelpTool_HtmlSize = (HelpTool_HtmlLength + Length * 5) * 2
       *HelpTool_HtmlBuffer = ReAllocateMemory(*HelpTool_HtmlBuffer, HelpTool_HtmlSize, #PB_Memory_NoClear)
     EndIf
     
-    *Output  = *HelpTool_HtmlBuffer + HelpTool_HtmlLength
+    *Output = *HelpTool_HtmlBuffer + HelpTool_HtmlLength
     *TextEnd = *Text + Length
     While *Text < *TextEnd
       If Escape And *Text\a = '<'
-        PokeS(*Output, "&lt;", - 1, #PB_Ascii | #PB_String_NoZero) : *Output + 4
+        PokeS(*Output, "&lt;", -1, #PB_Ascii|#PB_String_NoZero) : *Output + 4
       ElseIf Escape And *Text\a = '>'
-        PokeS(*Output, "&gt;", - 1, #PB_Ascii | #PB_String_NoZero) : *Output + 4
+        PokeS(*Output, "&gt;", -1, #PB_Ascii|#PB_String_NoZero) : *Output + 4
       ElseIf Escape And *Text\a = '&'
-        PokeS(*Output, "&amp;", - 1, #PB_Ascii | #PB_String_NoZero) : *Output + 5
+        PokeS(*Output, "&amp;", -1, #PB_Ascii|#PB_String_NoZero) : *Output + 5
       Else
         PokeA(*Output, *Text\a) : *Output + 1
       EndIf
@@ -4553,6 +4850,8 @@ CompilerElse
   EndProcedure
   
   Procedure HelpTool_HtmlWriteTag(Tag$)
+    Protected *Tag
+    
     *Tag = Ascii(Tag$)
     HelpTool_HtmlWrite(*Tag, MemorySize(*Tag) - 1, #False)
     FreeMemory(*Tag)
@@ -4562,6 +4861,8 @@ CompilerElse
   ; an empty token in between. No tag for the empty tokens, as it would split the character.
   ;
   Procedure HelpTool_ColorCodeCallback(*StringStart, Length, *Color, IsBold, TextChanged)
+    Protected Style
+    
     Style = *Color
     If Style >= #STYLE_FirstIssue ; issue highlighting in comments (ie: 'TODO')
       Style = 3
@@ -4577,13 +4878,15 @@ CompilerElse
   EndProcedure
   
   Procedure.s HelpTool_ColorCode(Code$)
+    Protected *Buffer, Result$
+    
     *Buffer = UTF8(Code$)
     If *Buffer
       HelpTool_HtmlLength = 0
       HighlightingEngine(*Buffer, MemorySize(*Buffer) - 1, 0, @HelpTool_ColorCodeCallback(), #False, #True) ; no case correction
       FreeMemory(*Buffer)
       If *HelpTool_HtmlBuffer
-        Result$ = PeekS(*HelpTool_HtmlBuffer, HelpTool_HtmlLength, #PB_UTF8 | #PB_ByteLength)
+        Result$ = PeekS(*HelpTool_HtmlBuffer, HelpTool_HtmlLength, #PB_UTF8|#PB_ByteLength)
       EndIf
     EndIf
     
@@ -4600,7 +4903,7 @@ CompilerElse
         If Name
           *Utf8 = CocoaMessage(0, Name, "UTF8String")
           If *Utf8
-            ProcedureReturn Bool(FindString(PeekS(*Utf8, - 1, #PB_UTF8), "Dark") > 0)
+            ProcedureReturn Bool(FindString(PeekS(*Utf8, -1, #PB_UTF8), "Dark") > 0)
           EndIf
         EndIf
       EndIf
@@ -4618,6 +4921,9 @@ CompilerElse
   ; Build the help page colors (CSS variables) from the current editor color scheme
   ;
   Procedure.s HelpTool_ThemeColors()
+    Protected Background, Text, TitleBackground, TableBackground, ColorScheme$, Css$, Style
+    Protected ColorIndex
+    
     Background = Colors(#COLOR_GlobalBackground)\DisplayValue
     Text       = Colors(#COLOR_NormalText)\DisplayValue
     
@@ -4631,27 +4937,27 @@ CompilerElse
     ; Tables are a bit brighter than the page on light themes (like the original white), and a bit lighter on dark themes
     If (Red(Background) + Green(Background) + Blue(Background)) / 3 >= 128
       TableBackground = HelpTool_MixColor(Background, $FFFFFF, 0.7)
-      ColorScheme$    = "light"
+      ColorScheme$ = "light"
     Else
       TableBackground = HelpTool_MixColor(Background, Text, 0.06)
-      ColorScheme$    = "dark"
+      ColorScheme$ = "dark"
     EndIf
     
     ; 'color-scheme' is needed, or the webview uses the OS theme for the scrollbars and buttons (dark scrollbars on a light page)
     Css$ = ":root {color-scheme: " + ColorScheme$ + "; "
-    Css$ + "--bg:" + HelpTool_HtmlColor(Background) + "; "
-    Css$ + "--text:" + HelpTool_HtmlColor(Text) + "; "
-    Css$ + "--titlebg:" + HelpTool_HtmlColor(TitleBackground) + "; "
-    Css$ + "--codebg:" + HelpTool_HtmlColor(HelpTool_MixColor(Background, Text, 0.07)) + "; "
-    Css$ + "--tablebg:" + HelpTool_HtmlColor(TableBackground) + "; "
-    Css$ + "--optbg:" + HelpTool_HtmlColor(HelpTool_MixColor(TableBackground, Text, 0.07)) + "; "
-    Css$ + "--border:" + HelpTool_HtmlColor(HelpTool_MixColor(Background, Text, 0.25)) + "; "
-    Css$ + "--notebg:" + HelpTool_HtmlColor(HelpTool_MixColor(Background, RGB(255, 136, 0), 0.5)) + "; " ; orange note (platform-specific functions, errors), readable with the theme text color
-    Css$ + "--link:" + HelpTool_HtmlColor(Colors(#COLOR_BasicKeyword)\DisplayValue) + "; "
+    Css$ + "--bg:"       + HelpTool_HtmlColor(Background) + "; "
+    Css$ + "--text:"     + HelpTool_HtmlColor(Text) + "; "
+    Css$ + "--titlebg:"  + HelpTool_HtmlColor(TitleBackground) + "; "
+    Css$ + "--codebg:"   + HelpTool_HtmlColor(HelpTool_MixColor(Background, Text, 0.07)) + "; "
+    Css$ + "--tablebg:"  + HelpTool_HtmlColor(TableBackground) + "; "
+    Css$ + "--optbg:"    + HelpTool_HtmlColor(HelpTool_MixColor(TableBackground, Text, 0.07)) + "; "
+    Css$ + "--border:"   + HelpTool_HtmlColor(HelpTool_MixColor(Background, Text, 0.25)) + "; "
+    Css$ + "--notebg:"   + HelpTool_HtmlColor(HelpTool_MixColor(Background, RGB(255, 136, 0), 0.5)) + "; " ; orange note (platform-specific functions, errors), readable with the theme text color
+    Css$ + "--link:"     + HelpTool_HtmlColor(Colors(#COLOR_BasicKeyword)\DisplayValue) + "; "
     Css$ + "--constant:" + HelpTool_HtmlColor(Colors(#COLOR_Constant)\DisplayValue) + "; "
     Css$ + "--function:" + HelpTool_HtmlColor(Colors(#COLOR_PureKeyword)\DisplayValue) + "; "
-    Css$ + "--keyword:" + HelpTool_HtmlColor(Colors(#COLOR_BasicKeyword)\DisplayValue) + "; "
-    Css$ + "--userlib:" + HelpTool_HtmlColor(Colors(#COLOR_CustomKeyword)\DisplayValue) + ";}"
+    Css$ + "--keyword:"  + HelpTool_HtmlColor(Colors(#COLOR_BasicKeyword)\DisplayValue) + "; "
+    Css$ + "--userlib:"  + HelpTool_HtmlColor(Colors(#COLOR_CustomKeyword)\DisplayValue) + ";}"
     
     ; Examples and syntax lines highlighting (see HelpTool_ColorCode()): one class per Scintilla style (see SetUpHighlightingColors())
     If EnableColoring
@@ -4673,6 +4979,7 @@ CompilerElse
   ; Called by the help when 'Load' or 'Run' is clicked on an example
   ;
   Procedure HelpTool_OpenCode(File$, Code$, Run)
+    Protected TempFile$, File
     
     If File$ ; Real example file: load it directly, so relative paths to its data are working
       If LoadSourceFile(File$) = 0
@@ -4681,7 +4988,7 @@ CompilerElse
       
     Else ; Code snippet: put it in a new source
       TempFile$ = GetTemporaryDirectory() + "PB_HelpExample.pb"
-      File      = CreateFile(#PB_Any, TempFile$, #PB_UTF8)
+      File = CreateFile(#PB_Any, TempFile$, #PB_UTF8)
       If File = 0
         ProcedureReturn
       EndIf
@@ -4697,7 +5004,7 @@ CompilerElse
     EndIf
     
     If Run And *ActiveSource And *ActiveSource <> *ProjectInfo
-      ForceDebugger   = 0   ; use the source file setting
+      ForceDebugger = 0   ; use the source file setting
       ForceNoDebugger = 0
       CompileRun(#False)
     EndIf
@@ -4709,7 +5016,7 @@ CompilerElse
   ;
   Procedure HelpTool_EditFile(File$, Line)
     If LoadSourceFile(File$) And *ActiveSource And IsEqualFile(*ActiveSource\FileName$, File$)
-      ChangeActiveLine(Line, - 5)
+      ChangeActiveLine(Line, -5)
     EndIf
   EndProcedure
   
@@ -4721,6 +5028,8 @@ CompilerElse
   Declare Help_FinishCreation()
   
   Procedure HelpTool_ShowPage(Page$)
+    Protected Name$
+    
     Page$ = ReplaceString(Page$, "\", "/")
     Name$ = LCase(GetFilePart(Page$, #PB_FileSystem_NoExtension))
     If Name$ = ""
@@ -4768,6 +5077,8 @@ CompilerElse
   CompilerIf #CompileWindows = 0 ; Windows has its own version, which also handles the API, ASM and user libraries help (WindowsHelp.pb)
     
     Procedure DisplayHelp(CurrentWord$)
+      Protected Page$
+      
       If CurrentWord$ = ""
         Page$ = ""
       ElseIf CheckPureBasicKeyWords(CurrentWord$) <> ""
@@ -4812,7 +5123,7 @@ CompilerElse
   
   
   Procedure HelpTool_CreatePlaceholder(*Entry.ToolsPanelEntry, Width, Height)
-    HelpToolPlaceholder = TextGadget(#PB_Any, 0, 0, Width, Height, #LF$ + Language("Help", "Initializing"), #PB_Text_Center)
+    HelpToolPlaceholder = TextGadget(#PB_Any, 0, 0, Width, Height, #LF$ + Language("Help","Initializing"), #PB_Text_Center)
     If *Entry\IsSeparateWindow = 0 Or NoIndependentToolsColors = 0
       ToolsPanel_ApplyColors(HelpToolPlaceholder)
     EndIf
@@ -4820,6 +5131,7 @@ CompilerElse
   
   
   Procedure Help_CreateTool(*Entry.ToolsPanelEntry)
+    Protected Source$, OS$, UserLibColor, UserLibraries$, Examples$
     
     Source$ = HelpToolSource$
     If Source$ = ""
@@ -4834,13 +5146,13 @@ CompilerElse
       OS$ = "MacOS"
     CompilerEndIf
     
-    HelpTool::OpenCodeCallback       = @HelpTool_OpenCode()
-    HelpTool::EditFileCallback       = @HelpTool_EditFile()
+    HelpTool::OpenCodeCallback = @HelpTool_OpenCode()
+    HelpTool::EditFileCallback = @HelpTool_EditFile()
     HelpTool::FirstPageReadyCallback = @HelpTool_FreePlaceholder()
-    HelpTool::ColorCodeCallback      = @HelpTool_ColorCode()
-    HelpTool::CloseCallback          = @HelpTool_Close()
-    HelpToolIsSeparate               = *Entry\IsSeparateWindow
-    HelpToolWindow                   = *Entry\ToolWindowID
+    HelpTool::ColorCodeCallback = @HelpTool_ColorCode()
+    HelpTool::CloseCallback = @HelpTool_Close()
+    HelpToolIsSeparate = *Entry\IsSeparateWindow
+    HelpToolWindow = *Entry\ToolWindowID
     ; User libraries in the contents tree: same color as in the help pages, when the tree uses the IDE colors
     If (*Entry\IsSeparateWindow = 0 Or NoIndependentToolsColors = 0) And ToolsPanelUseColors
       UserLibColor = Colors(#COLOR_CustomKeyword)\DisplayValue
@@ -4852,12 +5164,30 @@ CompilerElse
     Else
       HelpTool::ApplyColorsCallback = 0
     EndIf
+    ; Tools panel font: base of the gadgets zoom
+    If (*Entry\IsSeparateWindow = 0 Or NoIndependentToolsColors = 0) And ToolsPanelFontID <> #PB_Default
+      HelpTool::SetBaseFont(ToolsPanelFontName$, ToolsPanelFontSize, ToolsPanelFontStyle)
+    Else
+      HelpTool::SetBaseFont("", 0)
+    EndIf
     HelpTool::SetColors(HelpTool_ThemeColors(), UserLibColor)
     CompilerIf #CompileMac ; only macOS has a system appearance here. Elsewhere the pages follow the IDE theme (SetColors()), and DisplayDarkMode isn't a Windows/Linux option
       HelpTool::EnableDarkMode(HelpTool_IsDarkAppearance())
     CompilerEndIf
     HelpTool::SetImages(#IMAGE_Help_Back, #IMAGE_Help_Forward, #IMAGE_Help_Home, #IMAGE_Help_Favorite, #IMAGE_Help_Edit, #IMAGE_Help_Index, #IMAGE_Help_Branch, #IMAGE_Help_Leaf, HelpTool_ImageBase64(#IMAGE_Help_LoadCode), HelpTool_ImageBase64(#IMAGE_Help_RunCode))
-    HelpTool::Setup(HelpTool_Language(Source$), OS$, Source$, PureBasicPath$ + "purelibraries/userlibraries/", PureBasicPath$ + "examples/") ; lowercase: the Linux install (Windows and macOS are not case sensitive)
+    ; Lowercase paths: the Linux install (Windows and macOS are not case sensitive)
+    CompilerIf #SpiderBasic
+      UserLibraries$ = PureBasicPath$ + "libraries/userlibraries/"
+    CompilerElse
+      UserLibraries$ = PureBasicPath$ + "purelibraries/userlibraries/"
+    CompilerEndIf
+    Examples$ = PureBasicPath$ + "examples/"
+    CompilerIf #CompileWindows ; the installer puts the examples in ProgramData (ie: C:\ProgramData\SpiderBasic\Examples)
+      If FileSize(PureBasicPath$ + "Examples") <> -2 And FileSize(GetEnvironmentVariable("ProgramData") + "\" + #ProductName$ + "\Examples") = -2
+        Examples$ = GetEnvironmentVariable("ProgramData") + "\" + #ProductName$ + "\Examples\"
+      EndIf
+    CompilerEndIf
+    HelpTool::Setup(HelpTool_Language(Source$), OS$, Source$, UserLibraries$, Examples$)
     
     If *Entry\IsSeparateWindow
       HelpTool::Create(*Entry\ToolWindowID)
@@ -4890,6 +5220,8 @@ CompilerElse
   
   
   Procedure Help_OpenToolPanelItem(*Entry.ToolsPanelEntry) ; returns the previous gadget list
+    Protected PanelItem, OldGadgetList
+    
     PushListPosition(UsedPanelTools())
     ForEach UsedPanelTools()
       If UsedPanelTools() = *Entry
@@ -4909,6 +5241,7 @@ CompilerElse
   ; by a timer, once the event loop has drawn it (this can be called from a bound event: no FlushEvents() here)
   ;
   Procedure Help_StartCreation()
+    Protected OldGadgetList
     
     If *HelpToolPendingEntry And HelpToolCreating = #False
       HelpToolCreating = #True
@@ -4926,13 +5259,14 @@ CompilerElse
   
   
   Procedure Help_FinishCreation()
+    Protected *Entry.ToolsPanelEntry, OldGadgetList
     
     RemoveWindowTimer(#WINDOW_Main, #TIMER_HelpTool)
     UnbindEvent(#PB_Event_Timer, @HelpTool_Timer(), #WINDOW_Main, #TIMER_HelpTool)
     HelpToolCreating = #False
     
     *Entry.ToolsPanelEntry = *HelpToolPendingEntry
-    *HelpToolPendingEntry  = 0 ; first, as creating the web view can process events (which can call the resize handler)
+    *HelpToolPendingEntry = 0 ; first, as creating the web view can process events (which can call the resize handler)
     
     OldGadgetList = Help_OpenToolPanelItem(*Entry)
     Help_CreateTool(*Entry)
@@ -4951,7 +5285,7 @@ CompilerElse
   
   Procedure Help_DestroyFunction(*Entry.ToolsPanelEntry)
     
-    *HelpToolPendingEntry  = 0
+    *HelpToolPendingEntry = 0
     HelpToolRequestedPage$ = ""
     HelpTool_FreePlaceholder()
     If HelpToolCreating
@@ -5003,6 +5337,7 @@ CompilerElse
     HelpTool::SetZoom(ReadPreferenceFloat("Zoom", 1.0))
     HelpTool::SetFavorites(ReadPreferenceString("Favorites", ""))
     HelpTool::SetChipsHeight(ReadPreferenceLong("ChipsHeight", 0))
+    HelpTool::SetIndexWidth(ReadPreferenceLong("IndexWidth", 0))
     HelpToolLanguage$ = ReadPreferenceString("HelpLanguage", "")
     
   EndProcedure
@@ -5016,6 +5351,7 @@ CompilerElse
     WritePreferenceFloat("Zoom", HelpTool::GetZoom())
     WritePreferenceString("Favorites", HelpTool::GetFavorites())
     WritePreferenceLong("ChipsHeight", HelpTool::GetChipsHeight())
+    WritePreferenceLong("IndexWidth", HelpTool::GetIndexWidth())
     WritePreferenceString("HelpLanguage", HelpToolLanguage$)
     
   EndProcedure
@@ -5029,7 +5365,7 @@ CompilerElse
   Procedure Help_PreferenceStart(*Entry.ToolsPanelEntry)
     
     ; Use the backup variable during the PReferences changing
-    Backup_HelpToolSource$   = HelpToolSource$
+    Backup_HelpToolSource$ = HelpToolSource$
     Backup_HelpToolLanguage$ = HelpToolLanguage$
     
   EndProcedure
@@ -5038,7 +5374,7 @@ CompilerElse
   Procedure Help_PreferenceApply(*Entry.ToolsPanelEntry)
     
     ; put the backup variable back
-    HelpToolSource$   = Backup_HelpToolSource$
+    HelpToolSource$ = Backup_HelpToolSource$
     HelpToolLanguage$ = Backup_HelpToolLanguage$
     
   EndProcedure
@@ -5046,30 +5382,31 @@ CompilerElse
   
   
   Procedure Help_PreferenceCreate(*Entry.ToolsPanelEntry)
+    Protected y, Height, Width
     
     y = 10
     
-    TextGadget(#GADGET_Preferences_HelpSourceText, 10, y, 300, 25, Language("Help", "HelpSource"))
+    TextGadget(#GADGET_Preferences_HelpSourceText, 10, y, 300, 25, Language("Help","HelpSource"))
     GetRequiredSize(#GADGET_Preferences_HelpSourceText, @Width, @Height)
     ResizeGadget(#GADGET_Preferences_HelpSourceText, 10, y, 300, Height)
     y + Height + 5
     
     ButtonGadget(#GADGET_Preferences_HelpSourceBrowse, 0, 0, 0, 0, "...")
     GetRequiredSize(#GADGET_Preferences_HelpSourceBrowse, @Width, @Height)
-    StringGadget(#GADGET_Preferences_HelpSource, 10, y, 300 - Width - 5, Height, Backup_HelpToolSource$)
-    ResizeGadget(#GADGET_Preferences_HelpSourceBrowse, 310 - Width, y, Width, Height)
+    StringGadget(#GADGET_Preferences_HelpSource, 10, y, 300-Width-5, Height, Backup_HelpToolSource$)
+    ResizeGadget(#GADGET_Preferences_HelpSourceBrowse, 310-Width, y, Width, Height)
     y + Height + 15
     
-    TextGadget(#GADGET_Preferences_HelpLanguageText, 10, y, 300, 25, Language("Help", "HelpLanguage"))
+    TextGadget(#GADGET_Preferences_HelpLanguageText, 10, y, 300, 25, Language("Help","HelpLanguage"))
     GetRequiredSize(#GADGET_Preferences_HelpLanguageText, @Width, @Height)
     ResizeGadget(#GADGET_Preferences_HelpLanguageText, 10, y, 300, Height)
     y + Height + 5
     
     ComboBoxGadget(#GADGET_Preferences_HelpLanguage, 10, y, 300, 25)
-    AddGadgetItem(#GADGET_Preferences_HelpLanguage, - 1, Language("Help", "LanguageDefault"))
-    AddGadgetItem(#GADGET_Preferences_HelpLanguage, - 1, Language("Help", "LanguageEnglish"))
-    AddGadgetItem(#GADGET_Preferences_HelpLanguage, - 1, Language("Help", "LanguageGerman"))
-    AddGadgetItem(#GADGET_Preferences_HelpLanguage, - 1, Language("Help", "LanguageFrench"))
+    AddGadgetItem(#GADGET_Preferences_HelpLanguage, -1, Language("Help","LanguageDefault"))
+    AddGadgetItem(#GADGET_Preferences_HelpLanguage, -1, Language("Help","LanguageEnglish"))
+    AddGadgetItem(#GADGET_Preferences_HelpLanguage, -1, Language("Help","LanguageGerman"))
+    AddGadgetItem(#GADGET_Preferences_HelpLanguage, -1, Language("Help","LanguageFrench"))
     GetRequiredSize(#GADGET_Preferences_HelpLanguage, @Width, @Height)
     ResizeGadget(#GADGET_Preferences_HelpLanguage, 10, y, 300, Height)
     SetGadgetState(#GADGET_Preferences_HelpLanguage, HelpTool_LanguageIndex(Backup_HelpToolLanguage$))
@@ -5081,13 +5418,14 @@ CompilerElse
   
   Procedure Help_PreferenceDestroy(*Entry.ToolsPanelEntry)
     
-    Backup_HelpToolSource$   = GetGadgetText(#GADGET_Preferences_HelpSource)
+    Backup_HelpToolSource$ = GetGadgetText(#GADGET_Preferences_HelpSource)
     Backup_HelpToolLanguage$ = HelpTool_LanguageName(GetGadgetState(#GADGET_Preferences_HelpLanguage))
     
   EndProcedure
   
   
   Procedure Help_PreferenceEvents(*Entry.ToolsPanelEntry, EventGadgetID)
+    Protected Path$
     
     If EventGadgetID = #GADGET_Preferences_HelpSourceBrowse
       Path$ = GetGadgetText(#GADGET_Preferences_HelpSource)
@@ -5098,7 +5436,7 @@ CompilerElse
         Path$ = GetPathPart(Path$)
       EndIf
       
-      Path$ = PathRequester(Language("Help", "HelpSource"), Path$)
+      Path$ = PathRequester(Language("Help","HelpSource"), Path$)
       If Path$
         SetGadgetText(#GADGET_Preferences_HelpSource, Path$)
       EndIf
@@ -5130,42 +5468,41 @@ CompilerElse
   ;- Initialisation code
   ; This will make this Tool available to the editor
   ;
-  Help_VT.ToolsPanelFunctions
+  Define Help_VT.ToolsPanelFunctions
   
-  Help_VT\CreateFunction    = @Help_CreateFunction()
-  Help_VT\DestroyFunction   = @Help_DestroyFunction()
-  Help_VT\ResizeHandler     = @Help_ResizeHandler()
-  Help_VT\EventHandler      = @Help_EventHandler()
-  Help_VT\PreferenceLoad    = @Help_PreferenceLoad()
-  Help_VT\PreferenceSave    = @Help_PreferenceSave()
-  Help_VT\PreferenceStart   = @Help_PreferenceStart()
-  Help_VT\PreferenceApply   = @Help_PreferenceApply()
-  Help_VT\PreferenceCreate  = @Help_PreferenceCreate()
-  Help_VT\PreferenceDestroy = @Help_PreferenceDestroy()
-  Help_VT\PreferenceEvents  = @Help_PreferenceEvents()
-  Help_VT\PreferenceChanged = @Help_PreferenceChanged()
+  Help_VT\CreateFunction      = @Help_CreateFunction()
+  Help_VT\DestroyFunction     = @Help_DestroyFunction()
+  Help_VT\ResizeHandler       = @Help_ResizeHandler()
+  Help_VT\EventHandler        = @Help_EventHandler()
+  Help_VT\PreferenceLoad      = @Help_PreferenceLoad()
+  Help_VT\PreferenceSave      = @Help_PreferenceSave()
+  Help_VT\PreferenceStart     = @Help_PreferenceStart()
+  Help_VT\PreferenceApply     = @Help_PreferenceApply()
+  Help_VT\PreferenceCreate    = @Help_PreferenceCreate()
+  Help_VT\PreferenceDestroy   = @Help_PreferenceDestroy()
+  Help_VT\PreferenceEvents    = @Help_PreferenceEvents()
+  Help_VT\PreferenceChanged   = @Help_PreferenceChanged()
   
   
   AddElement(AvailablePanelTools())
   
-  AvailablePanelTools()\FunctionsVT         = @Help_VT
-  AvailablePanelTools()\NeedPreferences     = 1 ; the help source is stored in the "HelpTool" group
-  AvailablePanelTools()\NeedConfiguration   = 1
-  AvailablePanelTools()\PreferencesWidth    = 320
-  AvailablePanelTools()\PreferencesHeight   = 80
-  AvailablePanelTools()\NeedDestroyFunction = 1
-  AvailablePanelTools()\PanelTabOrder       = 6 ; in the Tools Panel by default (last tab)
-  AvailablePanelTools()\ToolID$             = "HelpTool"
-  AvailablePanelTools()\PanelTitle$         = "HelpToolShort"
-  AvailablePanelTools()\ToolName$           = "HelpToolLong"
+  AvailablePanelTools()\FunctionsVT          = @Help_VT
+  AvailablePanelTools()\NeedPreferences      = 1 ; the help source is stored in the "HelpTool" group
+  AvailablePanelTools()\NeedConfiguration    = 1
+  AvailablePanelTools()\PreferencesWidth     = 320
+  AvailablePanelTools()\PreferencesHeight    = 80
+  AvailablePanelTools()\NeedDestroyFunction  = 1
+  AvailablePanelTools()\PanelTabOrder        = 6 ; in the Tools Panel by default (last tab)
+  AvailablePanelTools()\ToolID$              = "HelpTool"
+  AvailablePanelTools()\PanelTitle$          = "HelpToolShort"
+  AvailablePanelTools()\ToolName$            = "HelpToolLong"
   
 CompilerEndIf
 
-
 ; IDE Options = PureBasic 6.50 (Windows - x64)
-; CursorPosition = 4043
-; FirstLine = 4032
-; Folding = ---------------------------------
+; CursorPosition = 5499
+; FirstLine = 5475
+; Folding = ----------------------------------
 ; EnableXP
 ; DPIAware
 ; Executable = HelpTool.exe
