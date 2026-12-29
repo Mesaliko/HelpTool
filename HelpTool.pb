@@ -3617,7 +3617,7 @@ Module HelpTool
   
   
   Procedure StandaloneInit()
-    
+       
     ;Index
     Global Text_Index$
     Global GadgetIndex, GadgetIndexList, ShowIndex
@@ -4186,14 +4186,13 @@ Module HelpTool
   EndProcedure
   
   Procedure StandalonePreferences(Save)
-    Protected i, c1, c2, c1$, c2$, tmp$; Path$
+    Protected i, c1, c2, c1$, c2$, tmp$, PathExe$
     
-    ;      CompilerIf  #PB_Compiler_OS = #PB_OS_MacOS
-    ;         Path$ = GetPathPart(RTrim(GetPathPart(ProgramFilename()), #PS$)) + "Resources" + #PS$
-    ;       CompilerElse
-    ;         Path$ = GetPathPart(ProgramFilename())
-    ;       CompilerEndIf  
-    
+    CompilerIf  #PB_Compiler_OS = #PB_OS_MacOS
+      PathExe$ = GetPathPart(RTrim(GetPathPart(ProgramFilename()), #PS$)) + "Resources" + #PS$
+    CompilerElse
+      PathExe$ = GetPathPart(ProgramFilename())
+    CompilerEndIf
     
     
     If Save
@@ -4203,7 +4202,7 @@ Module HelpTool
       ;Management of contents colors
       tmp$ = StandaloneSetContentsColors()
       
-      If CreatePreferences(GetCurrentDirectory() + "HelpTool.ini")
+      If CreatePreferences(PathExe$ + "HelpTool.ini")
         PreferenceComment("Language is a one of these strings: French  English  German")
         WritePreferenceString("Language", Language$)
         WritePreferenceLong("X", WindowX(StandaloneWindow))
@@ -4223,7 +4222,7 @@ Module HelpTool
         ClosePreferences()
       EndIf
     Else
-      OpenPreferences(GetCurrentDirectory() + "HelpTool.ini") ; default values if it doesn't exist
+      OpenPreferences(PathExe$ + "HelpTool.ini") ; default values if it doesn't exist
       Language$        = ReadPreferenceString("Language", "")
       StandaloneX      = ReadPreferenceLong("X", 50)
       StandaloneY      = ReadPreferenceLong("Y", 50)
@@ -4253,11 +4252,11 @@ Module HelpTool
     
     OS$ = HelpOS$
     
-    ;Read preferences
-    StandalonePreferences(#False)
-    
     ;Declare all Globals + Popup Menu
     StandaloneInit()
+    
+    ;Read preferences
+    StandalonePreferences(#False)
     
     ;If there is no language in the preferences, so use the OS language
     If Language$ = ""
@@ -5499,9 +5498,9 @@ CompilerElse
   
 CompilerEndIf
 
-; IDE Options = PureBasic 6.50 (Windows - x64)
-; CursorPosition = 5499
-; FirstLine = 5475
+; IDE Options = PureBasic 6.60 beta 1 (Windows - x64)
+; CursorPosition = 4252
+; FirstLine = 4246
 ; Folding = ----------------------------------
 ; EnableXP
 ; DPIAware
